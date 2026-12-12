@@ -117,8 +117,19 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
   async updateProduct(req, body) {
     if (!isOwner(req)) return bad("Só o dono pode alterar produtos.", 403);
     const { productId, priceCents, stock } = z.object({ productId: z.number(), priceCents: z.number().int().min(0).max(100000000), stock: z.number().int().min(0).max(100000) }).parse(body);
-    await db.update(products).set({ priceCents, stock }).where(eq(products.id, productId));
-    return json({ ok: true });
+    const [target] = await db.select().from(products).where(eq(products.id, productId));
+    if (!target) return bad("Produto não encontrado.", 404);
+    // Preço único dos conjuntos: ao alterar o preço de um conjunto, TODOS
+    // os conjuntos passam a custar o mesmo valor. O estoque continua
+    // separado por peça (só o produto editado tem o estoque alterado).
+    // Nenhum preço novo é inventado aqui — o valor é o que o dono digitou.
+    if (target.category === "Conjuntos") {
+      await db.update(products).set({ priceCents }).where(eq(products.category, "Conjuntos"));
+    } else {
+      await db.update(products).set({ priceCents }).where(eq(products.id, productId));
+    }
+    await db.update(products).set({ stock }).where(eq(products.id, productId));
+    return json({ ok: true, priceSyncedToAllConjuntos: target.category === "Conjuntos" });
   },
   async getOrderStatus(_req, body) {
     const { code: c } = z.object({ code: z.string() }).parse(body);
