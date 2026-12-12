@@ -15,6 +15,13 @@ export const products = sqliteTable("products", {
   sort: integer("sort").notNull().default(0),
 });
 
+export const storeSettings = sqliteTable("store_settings", {
+  id: integer("id").primaryKey(),
+  instagramHandle: text("instagram_handle").notNull().default("@2kdostrampos7"),
+  shippingNote: text("shipping_note").notNull().default("Frete calculado no checkout por CEP."),
+  freeShippingThresholdCents: integer("free_shipping_threshold_cents"),
+});
+
 export const orders = sqliteTable("orders", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   code: text("code").notNull().unique(),
