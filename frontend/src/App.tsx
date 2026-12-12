@@ -367,15 +367,29 @@ export function App() {
       <main className="relative z-10 mx-auto max-w-6xl px-4 pb-24">
         {view === "loja" && (
           <>
-            <section className="py-10 sm:py-14">
-              <p className="text-xs font-black uppercase tracking-[0.35em] text-sky-400">Nova coleção · Syna World</p>
-              <h1 className="font-display mt-3 max-w-3xl text-4xl italic leading-[1.02] text-white sm:text-6xl">
-                STREETWEAR<br />PESADO<span className="text-sky-400">.</span> <span className="text-[var(--dim)]">SEM FRESCURA.</span>
+            <section className="animate-fade-up py-10 sm:py-14">
+              <p className="inline-flex items-center gap-2 rounded-full border border-sky-400/30 bg-sky-400/10 px-3 py-1.5 text-xs font-black uppercase tracking-[0.25em] text-sky-300">
+                <span className="h-2 w-2 animate-pulse-soft rounded-full bg-sky-400" aria-hidden />
+                Nova coleção · Syna World · Lançamento em breve
+              </p>
+              <h1 className="font-display mt-4 max-w-3xl text-5xl italic leading-[0.98] text-white sm:text-7xl">
+                STREETWEAR<br />
+                <span className="bg-gradient-to-r from-sky-400 via-white to-sky-400 bg-clip-text text-transparent">PESADO.</span>{" "}
+                <span className="text-[var(--dim)]">SEM FRESCURA.</span>
               </h1>
-              <p className="mt-4 max-w-xl text-base text-[var(--dim)]">
+              <p className="mt-5 max-w-xl text-base leading-relaxed text-[var(--dim)] sm:text-lg">
                 Conjuntos, blusas, calças e casacos Syna World. Pague no checkout da própria 2K Imports,
                 com Pix, cartão de crédito ou débito — sem sair da loja.
               </p>
+              <LaunchCountdown />
+              <div className="mt-6 flex flex-wrap items-center gap-3">
+                <a href="#catalogo" className="rounded-2xl bg-[var(--accent)] px-6 py-3.5 text-sm font-black uppercase tracking-wide text-white shadow-lg shadow-blue-900/50 transition hover:bg-blue-600">
+                  Ver a coleção ↓
+                </a>
+                <a href="#acompanhar" className="rounded-2xl border border-white/25 px-6 py-3.5 text-sm font-black uppercase tracking-wide text-white transition hover:border-sky-400 hover:text-sky-300">
+                  Acompanhar pedido
+                </a>
+              </div>
               <div className="mt-6 flex flex-wrap gap-2 text-sm font-semibold">
                 <span className="flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3 py-2"><QrCode size={16} className="text-sky-400" /> Pix na hora</span>
                 <span className="flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3 py-2"><CreditCard size={16} className="text-sky-400" /> Crédito e débito</span>
@@ -392,7 +406,19 @@ export function App() {
               </p>
             </section>
 
-            <div className="flex flex-wrap gap-2" role="tablist" aria-label="Categorias">
+            <div id="catalogo" className="mt-10 flex items-end justify-between gap-3 scroll-mt-24 border-t border-white/10 pt-8">
+              <div>
+                <p className="text-xs font-black uppercase tracking-[0.25em] text-sky-400">Catálogo</p>
+                <h2 className="font-display mt-1 text-2xl italic text-white sm:text-3xl">
+                  {category === "Tudo" ? "TODA A COLEÇÃO" : `${category.toUpperCase()}`}
+                </h2>
+              </div>
+              <p className="shrink-0 text-sm font-semibold text-[var(--dim)]">
+                {visible.length} {visible.length === 1 ? "peça" : "peças"}
+              </p>
+            </div>
+
+            <div className="mt-5 flex flex-wrap gap-2" role="tablist" aria-label="Categorias">
               {CATEGORIES.map((c) => (
                 <button
                   key={c} type="button" role="tab" aria-selected={category === c}
@@ -492,22 +518,35 @@ export function App() {
 
             <HelpSections instagramHandle={settings.instagramHandle || DEFAULT_INSTAGRAM_HANDLE} />
 
-            <footer className="mt-16 border-t border-white/10 pt-6 text-sm text-[var(--dim)]">
-              <p className="font-display text-lg italic text-white">2K IMPORTS<span className="text-sky-400">.</span></p>
-              <p className="mt-1 font-semibold text-white">Syna World · Streetwear</p>
-              <p className="mt-2">Lançamento: 30 de janeiro de 2027, às 16h</p>
-              <p className="mt-2 flex items-center gap-2"><ShieldCheck size={16} className="text-sky-400" /> Pagamento processado pelo Mercado Pago, dentro do checkout da 2K Imports.</p>
-              <nav className="mt-4 flex flex-wrap gap-x-5 gap-y-2 font-semibold">
-                <a href="#faq" className="text-sky-300 hover:underline">Dúvidas frequentes</a>
-                <a href="#trocas" className="text-sky-300 hover:underline">Trocas e devoluções</a>
-                <a href="#privacidade" className="text-sky-300 hover:underline">Privacidade</a>
-                <a
-                  href={`https://instagram.com/${(settings.instagramHandle || DEFAULT_INSTAGRAM_HANDLE).replace(/^@/, "")}`}
-                  target="_blank" rel="noreferrer" className="text-sky-300 hover:underline"
-                >
-                  Instagram {settings.instagramHandle || DEFAULT_INSTAGRAM_HANDLE}
-                </a>
-              </nav>
+            <footer className="mt-16 border-t border-white/10 pt-8 text-sm text-[var(--dim)]">
+              <div className="grid gap-8 sm:grid-cols-3">
+                <div>
+                  <p className="font-display text-xl italic text-white">2K IMPORTS<span className="text-sky-400">.</span></p>
+                  <p className="mt-1 font-semibold text-white">Syna World · Streetwear</p>
+                  <p className="mt-2">Lançamento: 30 de janeiro de 2027, às 16h</p>
+                  <p className="mt-2 flex items-center gap-2"><ShieldCheck size={16} className="shrink-0 text-sky-400" /> Pagamento processado pelo Mercado Pago, dentro do checkout da 2K Imports.</p>
+                </div>
+                <div>
+                  <p className="text-xs font-black uppercase tracking-[0.25em] text-sky-400">Ajuda</p>
+                  <nav className="mt-3 flex flex-col gap-2 font-semibold">
+                    <a href="#faq" className="w-fit text-sky-300 hover:underline">Dúvidas frequentes</a>
+                    <a href="#trocas" className="w-fit text-sky-300 hover:underline">Trocas e devoluções</a>
+                    <a href="#privacidade" className="w-fit text-sky-300 hover:underline">Privacidade</a>
+                    <a href="#acompanhar" className="w-fit text-sky-300 hover:underline">Acompanhar pedido</a>
+                  </nav>
+                </div>
+                <div>
+                  <p className="text-xs font-black uppercase tracking-[0.25em] text-sky-400">Contato</p>
+                  <a
+                    href={`https://instagram.com/${(settings.instagramHandle || DEFAULT_INSTAGRAM_HANDLE).replace(/^@/, "")}`}
+                    target="_blank" rel="noreferrer" className="mt-3 inline-flex items-center gap-2 rounded-full border border-white/20 px-4 py-2.5 font-bold text-white transition hover:border-sky-400 hover:text-sky-300"
+                  >
+                    Instagram {settings.instagramHandle || DEFAULT_INSTAGRAM_HANDLE}
+                  </a>
+                  <p className="mt-3">Pix, crédito em até 12x e débito — direto no checkout da loja.</p>
+                </div>
+              </div>
+              <p className="mt-8 border-t border-white/10 pt-4 text-center text-xs">© 2027 2K IMPORTS · Syna World · Todos os direitos reservados</p>
             </footer>
           </>
         )}
@@ -669,7 +708,7 @@ function TrackOrder() {
     },
   });
   return (
-    <section className="mt-12 rounded-3xl border border-white/10 bg-[#0d1220]/90 p-5" aria-label="Acompanhar pedido">
+    <section id="acompanhar" className="mt-12 scroll-mt-24 rounded-3xl border border-white/10 bg-[#0d1220]/90 p-5 shadow-lg shadow-black/20" aria-label="Acompanhar pedido">
       <h2 className="font-display text-xl italic text-white">ACOMPANHAR PEDIDO</h2>
       <p className="mt-1 text-sm text-[var(--dim)]">
         Digitou o código do pedido (ex.: IMP-XXXX-0000) e veja o status, o total e as peças.
@@ -864,7 +903,10 @@ function ConjuntosVariants({ products, onAdd, favorites, onToggleFavorite, onVie
         ))}
       </div>
 
-      <div className="mt-5 overflow-hidden rounded-3xl border border-white/10 bg-[#0d1220]/90">
+      <div className="mt-5 overflow-hidden rounded-3xl border border-white/10 bg-[#0d1220]/90 shadow-xl shadow-black/40">
+        <p className="border-b border-white/10 px-4 py-2.5 text-center text-xs font-bold uppercase tracking-[0.2em] text-[var(--dim)]">
+          Deslize para o lado para ver a peça e o modelo vestindo →
+        </p>
         <div
           ref={trackRef} onScroll={onScroll}
           className="flex snap-x snap-mandatory overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
@@ -989,16 +1031,21 @@ function ProductCard({ product, onAdd, isFavorite, onToggleFavorite, onView }: {
   const soldOut = product.stock <= 0;
   const grayscale = product.slug.endsWith("cinza-preto") || product.slug.endsWith("preta-branca") || product.slug.endsWith("preto-cinza");
   return (
-    <article id={`produto-${product.slug}`} className="overflow-hidden rounded-3xl border border-white/10 bg-[#0d1220]/90">
-      <div className="relative">
+    <article id={`produto-${product.slug}`} className="group flex h-full flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#0d1220]/90 shadow-lg shadow-black/30 transition duration-300 hover:-translate-y-1 hover:border-sky-400/40 hover:shadow-xl hover:shadow-blue-900/30">
+      <div className="relative overflow-hidden">
         <img
           src={productImage(product)} alt={product.name} loading="lazy"
           onClick={onView}
-          className={`aspect-[4/5] w-full cursor-pointer object-cover ${soldOut ? "opacity-80" : ""} ${grayscale ? "saturate-[0.35]" : ""}`}
+          className={`aspect-[4/5] w-full cursor-pointer object-cover transition duration-500 group-hover:scale-[1.04] ${soldOut ? "opacity-80" : ""} ${grayscale ? "saturate-[0.35]" : ""}`}
         />
         {soldOut && (
           <span className="absolute left-3 top-3 -rotate-3 rounded-md bg-red-600 px-3 py-1 text-xs font-black uppercase tracking-widest text-white shadow-lg shadow-red-900/50">
             Esgotado
+          </span>
+        )}
+        {!soldOut && product.stock <= 2 && (
+          <span className="absolute left-3 top-3 rounded-md bg-amber-500 px-3 py-1 text-xs font-black uppercase tracking-widest text-black shadow-lg">
+            Últimas unidades
           </span>
         )}
         <button
@@ -1012,10 +1059,11 @@ function ProductCard({ product, onAdd, isFavorite, onToggleFavorite, onView }: {
           {product.category}
         </span>
       </div>
-      <div className="p-4">
-        <h3 className="font-bold leading-snug text-white">{product.name}</h3>
-        <p className="mt-1 line-clamp-2 text-sm text-[var(--dim)]">{product.description}</p>
+      <div className="flex flex-1 flex-col p-4">
+        <h3 className="min-h-11 font-bold leading-snug text-white">{product.name}</h3>
+        <p className="mt-1 line-clamp-2 min-h-10 text-sm text-[var(--dim)]">{product.description}</p>
         <p className="mt-3 text-xl font-black text-white">{formatPrice(product.priceCents)}</p>
+        <div className="mt-auto pt-1">
         <SizeSelector size={size} onPick={(s) => { setSize(s); setSizeError(false); }} showError={sizeError} label={`Tamanho de ${product.name}`} />
         <SizeGuide />
         <button
@@ -1025,7 +1073,7 @@ function ProductCard({ product, onAdd, isFavorite, onToggleFavorite, onView }: {
             onView();
             onAdd(product.id, size);
           }}
-          className={`mt-3 w-full rounded-xl py-3 text-sm font-black uppercase tracking-wide ${soldOut ? "cursor-not-allowed bg-red-600/15 text-red-400" : "bg-[var(--accent)] text-white"}`}
+          className={`mt-3 w-full rounded-xl py-3 text-sm font-black uppercase tracking-wide transition ${soldOut ? "cursor-not-allowed bg-red-600/15 text-red-400" : "bg-[var(--accent)] text-white shadow-md shadow-blue-900/40 hover:bg-blue-600"}`}
         >
           {soldOut ? "Esgotado" : "Adicionar à sacola"}
         </button>
@@ -1033,10 +1081,11 @@ function ProductCard({ product, onAdd, isFavorite, onToggleFavorite, onView }: {
           type="button"
           onClick={() => void shareProductLink(product).then((msg) => { if (msg) setShareFeedback(msg); })}
           aria-label={`Compartilhar ${product.name}`}
-          className="mt-2 flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-white/20 py-2 text-sm font-bold text-white"
+          className="mt-2 flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-white/20 py-2 text-sm font-bold text-white transition hover:border-sky-400/60 hover:text-sky-300"
         >
           <Share2 size={16} /> {shareFeedback || "Compartilhar"}
         </button>
+        </div>
       </div>
     </article>
   );
