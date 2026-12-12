@@ -1,0 +1,56 @@
+// Esquema Drizzle (SQLite/libSQL) da 2K Imports.
+// Reaproveitado do artefato original (migrações drizzle/0002-0005).
+// Tabelas: products (8), orders (8) e order_items (8) no artefato.
+import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const products = sqliteTable("products", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  category: text("category").notNull(),
+  description: text("description").notNull().default(""),
+  priceCents: integer("price_cents").notNull().default(0),
+  stock: integer("stock").notNull().default(0),
+  imageKey: text("image_key").notNull().default(""),
+  sort: integer("sort").notNull().default(0),
+});
+
+export const orders = sqliteTable("orders", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  code: text("code").notNull().unique(),
+  status: text("status").notNull().default("aguardando_pagamento"),
+  paymentMethod: text("payment_method"),
+  paymentStatus: text("payment_status").notNull().default("processando"),
+  paymentDetail: text("payment_detail"),
+  mpPaymentId: text("mp_payment_id"),
+  pixQrBase64: text("pix_qr_base64"),
+  pixCopyPaste: text("pix_copy_paste"),
+  totalCents: integer("total_cents").notNull(),
+  customerName: text("customer_name").notNull(),
+  customerEmail: text("customer_email").notNull(),
+  customerPhone: text("customer_phone").notNull(),
+  customerCpf: text("customer_cpf").notNull(),
+  cep: text("cep").notNull(),
+  street: text("street").notNull(),
+  number: text("number").notNull(),
+  complement: text("complement"),
+  district: text("district").notNull(),
+  city: text("city").notNull(),
+  state: text("state").notNull(),
+  createdAt: integer("created_at").notNull(),
+  paymentExpiresAt: integer("payment_expires_at"),
+  whatsappNotifiedAt: integer("whatsapp_notified_at"),
+  whatsappNoticeDetail: text("whatsapp_notice_detail"),
+  emailNotifiedAt: integer("email_notified_at"),
+  emailNoticeDetail: text("email_notice_detail"),
+});
+
+export const orderItems = sqliteTable("order_items", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  orderId: integer("order_id").notNull(),
+  productId: integer("product_id").notNull(),
+  name: text("name").notNull(),
+  size: text("size").notNull(),
+  qty: integer("qty").notNull(),
+  unitPriceCents: integer("unit_price_cents").notNull(),
+});
