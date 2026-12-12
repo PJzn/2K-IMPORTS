@@ -1276,7 +1276,7 @@ function Confirmation({ code, onBack }: { code: string; onBack: () => void }) {
           <h2 className="font-display mt-4 text-3xl italic text-white">PAGAMENTO NÃO APROVADO</h2>
           <p className="mt-2 text-[var(--dim)]">
             Pedido <strong className="text-white">{code}</strong> — nenhum valor foi cobrado e o produto voltou ao estoque.
-            Confira os dados do cartão e tente de novo, ou pague no Pix.
+            {isPix ? "O Pix não foi aprovado. Tente de novo no Pix, ou pague com cartão." : "Confira os dados do cartão e tente de novo, ou pague no Pix."}
           </p>
         </>
       ) : status === "cancelled" || locallyExpired ? (
