@@ -133,7 +133,7 @@ export function App() {
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3">
           <button type="button" onClick={() => setView("loja")} aria-label="2K Imports, voltar para a loja" className="text-left">
             <span className="font-display whitespace-nowrap text-xl italic tracking-tight text-white sm:text-2xl">
-              2K IMPORTS<span className="text-sky-400">.</span>
+              1K IMPORTS<span className="text-sky-400">.</span>
             </span>
             <span className="block whitespace-nowrap text-[11px] font-semibold uppercase tracking-[0.22em] text-[var(--dim)]">
               Syna World · Streetwear
