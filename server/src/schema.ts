@@ -17,7 +17,7 @@ export const products = sqliteTable("products", {
 
 export const storeSettings = sqliteTable("store_settings", {
   id: integer("id").primaryKey(),
-  instagramHandle: text("instagram_handle").notNull().default("@2kdostrampos7"),
+  instagramHandle: text("instagram_handle").notNull().default("@2kimports_reserva"),
   shippingNote: text("shipping_note").notNull().default("Frete calculado no checkout por CEP."),
   freeShippingThresholdCents: integer("free_shipping_threshold_cents"),
 });
