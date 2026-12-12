@@ -169,16 +169,18 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
       });
       const qr = mp.point_of_interaction?.transaction_data?.qr_code_base64 || null;
       const copyPaste = mp.point_of_interaction?.transaction_data?.qr_code || null;
-      // A contagem de 5 min só começa quando QR + copia-e-cola aparecem.
-      await db.update(orders).set({ mpPaymentId: String(mp.id), paymentStatus: mp.status, paymentDetail: mp.status_detail || null, pixQrBase64: qr, pixCopyPaste: copyPaste }).where(eq(orders.id, order.id));
+      // A contagem de 5 min só começa quando QR + copia-e-cola aparecem:
+      // reinicia o prazo aqui, na hora que o Mercado Pago devolve o QR.
+      const qrExpiresAt = Date.now() + PAYMENT_TIMEOUT_MS;
+      await db.update(orders).set({ mpPaymentId: String(mp.id), paymentStatus: mp.status, paymentDetail: mp.status_detail || null, pixQrBase64: qr, pixCopyPaste: copyPaste, paymentExpiresAt: qrExpiresAt }).where(eq(orders.id, order.id));
       if (mp.status === "approved") {
         await db.update(orders).set({ status: "pago" }).where(eq(orders.id, order.id));
         const [fresh] = await db.select().from(orders).where(eq(orders.id, order.id));
         if (fresh) await notifyApproved(fresh);
       } else {
-        void pollPayment(order.id, mp.id, expiresAt);
+        void pollPayment(order.id, mp.id, qrExpiresAt);
       }
-      return json({ code: orderCode, paymentStatus: mp.status, pixQrBase64: qr, pixCopyPaste: copyPaste, expiresAt, friendlyError: mp.status === "rejected" ? friendlyError(mp.status_detail || "rejected", input.payment.method) : null });
+      return json({ code: orderCode, paymentStatus: mp.status, pixQrBase64: qr, pixCopyPaste: copyPaste, expiresAt: qrExpiresAt, friendlyError: mp.status === "rejected" ? friendlyError(mp.status_detail || "rejected", input.payment.method) : null });
     } catch (e: any) {
       const detail = e?.body ? `${e.body.message || ""} ${JSON.stringify(e.body.cause || [])}`.trim() : String(e?.message || e);
       await db.update(orders).set({ paymentStatus: "rejected", status: "pagamento_recusado", paymentDetail: detail.slice(0, 4000) }).where(eq(orders.id, order.id));
