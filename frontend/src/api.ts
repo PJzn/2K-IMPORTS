@@ -59,8 +59,16 @@ export type StoreSettings = {
   freeShippingAboveCents: number | null;
 };
 
+export type RestockAlert = {
+  id: number;
+  productSlug: string;
+  email: string;
+  phone: string;
+  createdAt: number;
+};
+
 export type CreateOrderArgs = {
-  items: { productId: number; size: "P" | "M" | "G" | "GG"; qty: number }[];
+  items: { productId: number; size: "P" | "M" | "G" | "GG" | "Único"; qty: number }[];
   customer: { name: string; email: string; phone: string; cpf: string };
   address: {
     cep: string;
@@ -172,4 +180,12 @@ export const api = {
   expireOrder: (code: string) => call<{ ok: boolean }>("expireOrder", { code }),
   markEmailNotified: (args: any) => call("markEmailNotified", args),
   markWhatsappNotified: (args: any) => call("markWhatsappNotified", args),
+  // "Avise-me quando voltar": público, sem token. Se o backend ainda não
+  // tiver a rota, o App cai para o fallback em localStorage.
+  notifyRestock: (args: { productSlug: string; email: string; phone?: string }) =>
+    call<{ ok: boolean }>("notifyRestock", args),
+  listRestockAlerts: async (): Promise<{ alerts: RestockAlert[] }> => {
+    const data = await call<{ alerts: RestockAlert[] }>("listRestockAlerts", {}, adminToken());
+    return { alerts: data.alerts ?? [] };
+  },
 };

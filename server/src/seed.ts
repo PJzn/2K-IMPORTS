@@ -1,4 +1,4 @@
-// Catálogo atual da 2K Imports (11 produtos Syna World), preservando
+// Catálogo atual da 2K Imports (16 produtos Syna World), preservando
 // slug, nome, categoria, descrição, image_key e sort do artefato.
 // Só o conjunto azul/preto tem preço R$ 1,00 (100 centavos) e estoque 2
 // (produto de teste); o conjunto cinza/preto já está a R$ 264,90 no
@@ -6,7 +6,9 @@
 // nascem com esse mesmo preço, R$ 264,90 (26490 centavos) — preço único
 // da categoria, sincronizado pelo updateProduct. As demais peças ficam
 // com preço 0 e estoque 0 neste seed (o preço real delas foi definido
-// depois, no painel, no banco ao vivo).
+// depois, no painel, no banco ao vivo), exceto as peças avulsas e os
+// óculos, que nascem com preço PLACEHOLDER (short R$ 129,90 e óculos
+// R$ 99,90 — o dono define o preço real no painel) e estoque 0.
 import { db } from "./db";
 import { products } from "./schema";
 
@@ -22,10 +24,17 @@ const CATALOG = [
   { slug: "calca-azul-cinza", name: "Calça Syna World Azul/Cinza", category: "Calças", description: "Calça streetwear azul e cinza com recortes e cordão na cintura.", priceCents: 0, stock: 0, imageKey: "calca", sort: 6 },
   { slug: "casaco-azul-preto", name: "Casaco Syna World Azul/Preto", category: "Casacos", description: "Casaco pesado azul e preto com capuz, zíperes e bolsos utilitários.", priceCents: 0, stock: 0, imageKey: "casaco", sort: 7 },
   { slug: "casaco-preto-cinza", name: "Casaco Syna World Preto/Cinza", category: "Casacos", description: "Casaco streetwear preto e cinza com detalhes brancos.", priceCents: 0, stock: 0, imageKey: "casaco", sort: 8 },
+  // Peças avulsas + Óculos / Lupas (migração 0007): preços PLACEHOLDER,
+  // o dono define o preço real no painel. Estoque 0.
+  { slug: "blusa-avulsa", name: "Blusa Syna World Avulsa", category: "Blusas", description: "Blusa Syna World avulsa, vendida separada do conjunto.", priceCents: 12990, stock: 0, imageKey: "blusa", sort: 12 },
+  { slug: "short-avulso", name: "Short Syna World Avulso", category: "Shorts", description: "Short Syna World avulso, vendido separado do conjunto.", priceCents: 12990, stock: 0, imageKey: "conjunto", sort: 13 },
+  { slug: "oculos-prata", name: "Óculos Syna World Prata", category: "Óculos", description: "Óculos Syna World com lentes prateadas e armação dourada. Tamanho único.", priceCents: 9990, stock: 0, imageKey: "oculos-prata", sort: 14 },
+  { slug: "oculos-dourado", name: "Óculos Syna World Dourado", category: "Óculos", description: "Óculos Syna World com lentes douradas e armação dourada. Tamanho único.", priceCents: 9990, stock: 0, imageKey: "oculos-dourado", sort: 15 },
+  { slug: "oculos-preto", name: "Óculos Syna World Preto", category: "Óculos", description: "Óculos Syna World com lentes pretas e armação dourada. Tamanho único.", priceCents: 9990, stock: 0, imageKey: "oculos-preto", sort: 16 },
 ];
 
 for (const p of CATALOG) {
   await db.insert(products).values(p).onConflictDoNothing();
 }
-console.log("seed ok: 11 produtos");
+console.log("seed ok: 16 produtos");
 process.exit(0);

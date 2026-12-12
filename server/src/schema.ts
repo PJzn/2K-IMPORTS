@@ -61,3 +61,13 @@ export const orderItems = sqliteTable("order_items", {
   qty: integer("qty").notNull(),
   unitPriceCents: integer("unit_price_cents").notNull(),
 });
+
+// "Avise-me quando voltar": cliente deixa e-mail (obrigatório) e
+// WhatsApp (opcional) numa peça esgotada; o dono vê a lista no painel.
+export const restockAlerts = sqliteTable("restock_alerts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  productSlug: text("product_slug").notNull(),
+  email: text("email").notNull(),
+  phone: text("phone").notNull().default(""),
+  createdAt: integer("created_at").notNull(),
+});

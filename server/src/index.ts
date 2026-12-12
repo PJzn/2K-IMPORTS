@@ -9,7 +9,7 @@ import { asc, eq } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "./db";
-import { orderItems, orders, products, storeSettings } from "./schema";
+import { orderItems, orders, products, restockAlerts, storeSettings } from "./schema";
 import { cancelPayment, createPayment, getPayment } from "./mercadopago";
 import { confirmationEmailHtml, sendConfirmationEmail } from "./email";
 
@@ -41,7 +41,7 @@ const names = (full: string) => {
 };
 
 const createOrderSchema = z.object({
-  items: z.array(z.object({ productId: z.number(), size: z.enum(["P", "M", "G", "GG"]), qty: z.number().int().min(1).max(20) })).min(1),
+  items: z.array(z.object({ productId: z.number(), size: z.enum(["P", "M", "G", "GG", "Único"]), qty: z.number().int().min(1).max(20) })).min(1),
   customer: z.object({ name: z.string(), email: z.string().email(), phone: z.string(), cpf: z.string() }),
   address: z.object({ cep: z.string(), street: z.string(), number: z.string(), complement: z.string().optional(), district: z.string(), city: z.string(), state: z.string().length(2) }),
   payment: z.object({ method: z.enum(["pix", "credit", "debit"]), cardToken: z.string().optional(), paymentMethodId: z.string().optional(), issuerId: z.string().optional(), installments: z.number().int().min(1).max(12).default(1) }),
@@ -131,6 +131,24 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
     }
     await db.update(products).set({ stock }).where(eq(products.id, productId));
     return json({ ok: true, priceSyncedToAllConjuntos: target.category === "Conjuntos" });
+  },
+  async listRestockAlerts(req) {
+    if (!isOwner(req)) return bad("Só o dono da loja pode ver os avisos.", 403);
+    const list = await db.select().from(restockAlerts).orderBy(asc(restockAlerts.createdAt));
+    return json({ alerts: list });
+  },
+  async notifyRestock(_req, body) {
+    // Público, sem token: qualquer cliente pode pedir aviso de volta
+    // de estoque. E-mail obrigatório; WhatsApp opcional.
+    const { productSlug, email, phone } = z.object({
+      productSlug: z.string().min(1).max(120),
+      email: z.string().email().max(200),
+      phone: z.string().max(40).optional().default(""),
+    }).parse(body);
+    const [p] = await db.select().from(products).where(eq(products.slug, productSlug));
+    if (!p) return bad("Produto não encontrado.", 404);
+    await db.insert(restockAlerts).values({ productSlug, email: email.trim().toLowerCase(), phone: (phone || "").trim(), createdAt: Date.now() });
+    return json({ ok: true });
   },
   async getSettings() {
     const [s] = await db.select().from(storeSettings).where(eq(storeSettings.id, 1));
@@ -292,6 +310,31 @@ try {
   await db.insert(products).values(NEW_CONJUNTOS).onConflictDoNothing();
 } catch (e) {
   console.error("Falha ao garantir novos conjuntos:", e);
+}
+
+// Peças avulsas + Óculos / Lupas (migração 0007): garante os 5 produtos
+// no banco ao vivo, idempotente por slug. Preços PLACEHOLDER (short
+// R$ 129,90; óculos R$ 99,90; blusa avulsa R$ 129,90, igual às blusas),
+// estoque 0 — o dono define preço real e libera no painel.
+const NEW_PRODUCTS = [
+  { slug: "blusa-avulsa", name: "Blusa Syna World Avulsa", category: "Blusas", description: "Blusa Syna World avulsa, vendida separada do conjunto.", priceCents: 12990, stock: 0, imageKey: "blusa", sort: 12 },
+  { slug: "short-avulso", name: "Short Syna World Avulso", category: "Shorts", description: "Short Syna World avulso, vendido separado do conjunto.", priceCents: 12990, stock: 0, imageKey: "conjunto", sort: 13 },
+  { slug: "oculos-prata", name: "Óculos Syna World Prata", category: "Óculos", description: "Óculos Syna World com lentes prateadas e armação dourada. Tamanho único.", priceCents: 9990, stock: 0, imageKey: "oculos-prata", sort: 14 },
+  { slug: "oculos-dourado", name: "Óculos Syna World Dourado", category: "Óculos", description: "Óculos Syna World com lentes douradas e armação dourada. Tamanho único.", priceCents: 9990, stock: 0, imageKey: "oculos-dourado", sort: 15 },
+  { slug: "oculos-preto", name: "Óculos Syna World Preto", category: "Óculos", description: "Óculos Syna World com lentes pretas e armação dourada. Tamanho único.", priceCents: 9990, stock: 0, imageKey: "oculos-preto", sort: 16 },
+];
+try {
+  await db.insert(products).values(NEW_PRODUCTS).onConflictDoNothing();
+} catch (e) {
+  console.error("Falha ao garantir novos produtos avulsos e óculos:", e);
+}
+
+// Tabela do "Avise-me quando voltar" (migração 0008): criada na subida
+// se não existir, para o endpoint público notifyRestock funcionar.
+try {
+  await db.run(sql`CREATE TABLE IF NOT EXISTS restock_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, product_slug TEXT NOT NULL, email TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)`);
+} catch (e) {
+  console.error("Falha ao garantir restock_alerts:", e);
 }
 
 Bun.serve({

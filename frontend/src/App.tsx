@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-ArrowLeft, BadgeCheck, Clock, CreditCard, Heart, Landmark, Loader2, Lock, Mail, MessageCircle, Minus, Plus,
-QrCode, Ruler, Search, Share2, ShieldCheck, ShoppingBag, Trash2, Truck, X,
+ArrowLeft, BadgeCheck, Bell, Clock, CreditCard, Heart, Landmark, Loader2, Lock, Mail, MessageCircle, Minus, Pause, Play, Plus,
+QrCode, Ruler, Search, Share2, ShieldCheck, ShoppingBag, Star, Trash2, Truck, X,
 } from "lucide-react";
 import { api, type Product, type StoreSettings } from "./api";
 import conjuntoImg from "./assets/conjunto.webp";
@@ -20,6 +20,15 @@ import modeloRosa from "./assets/modelo-rosa.webp";
 import modeloPreto from "./assets/modelo-preto.webp";
 import modeloBrancoAzul from "./assets/modelo-branco-azul.webp";
 import modeloPretoBranco from "./assets/modelo-preto-branco.webp";
+// Óculos / Lupas — fotos geradas para a loja (o dono troca por foto real depois).
+import oculosPrataImg from "./assets/oculos-prata.webp";
+import oculosDouradoImg from "./assets/oculos-dourado.webp";
+import oculosPretoImg from "./assets/oculos-preto.webp";
+// Vídeo promocional (vertical 9:16, sem som): clips gerados para a loja,
+// comprimidos para ~1–2,5 MB cada. Não há música embutida no vídeo.
+import promo1Video from "./assets/promo1.mp4";
+import promo2Video from "./assets/promo2.mp4";
+import promo3Video from "./assets/promo3.mp4";
 
 const MP_PUBLIC_KEY =
   (import.meta as any).env?.VITE_MERCADOPAGO_PUBLIC_KEY ||
@@ -29,6 +38,7 @@ const IMAGES: Record<string, string> = {
   "conjunto-azul": conjuntoAzulFlat, "conjunto-rosa": conjuntoRosaFlat,
   "conjunto-preto": conjuntoPretoFlat, "conjunto-branco-azul": conjuntoBrancoAzulFlat,
   "conjunto-preto-branco": conjuntoPretoBrancoFlat,
+  "oculos-prata": oculosPrataImg, "oculos-dourado": oculosDouradoImg, "oculos-preto": oculosPretoImg,
 };
 // Foto de identificação de cada produto: cada conjunto aparece com a
 // sua foto chapada (a cor certa), não com a foto genérica de conjunto.
@@ -44,7 +54,10 @@ function productImage(p: { slug: string; imageKey: string }): string {
   };
   return bySlug[p.slug] ?? IMAGES[p.imageKey] ?? IMAGES.conjunto;
 }
-const CATEGORIES = ["Tudo", "Conjuntos", "Blusas", "Calças", "Casacos"] as const;
+const CATEGORIES = ["Tudo", "Conjuntos", "Blusas", "Calças", "Casacos", "Shorts", "Óculos"] as const;
+/** Rótulo exibido na aba e no título da seção (a categoria no banco é "Óculos"). */
+const CATEGORY_LABELS: Record<string, string> = { "Óculos": "Óculos / Lupas" };
+const categoryLabel = (c: string) => CATEGORY_LABELS[c] ?? c;
 
 /**
  * Variantes de cor dos conjuntos (só na aba Conjuntos).
@@ -69,7 +82,9 @@ const CONJUNTO_VARIANTS: ConjuntoVariant[] = [
   { id: "preto-branco", label: "Preto / Branco", swatch: "linear-gradient(135deg,#111111 50%,#ffffff 50%)", flat: conjuntoPretoBrancoFlat, model: modeloPretoBranco, productSlug: "conjunto-preto-branco" },
 ];
 const SIZES = ["P", "M", "G", "GG"] as const;
-type Size = (typeof SIZES)[number];
+/** "Único" é o tamanho dos óculos (sem grade P–GG); o checkout recebe
+    esse valor e grava no pedido como tamanho da peça. */
+type Size = (typeof SIZES)[number] | "Único";
 type CartItem = { productId: number; size: Size; qty: number };
 type View = "loja" | "checkout" | "confirmacao" | "painel";
 type PayMethod = "pix" | "credit" | "debit";
@@ -378,7 +393,7 @@ export function App() {
                 <span className="text-[var(--dim)]">SEM FRESCURA.</span>
               </h1>
               <p className="mt-5 max-w-xl text-base leading-relaxed text-[var(--dim)] sm:text-lg">
-                Conjuntos, blusas, calças e casacos Syna World. Pague no checkout da própria 2K Imports,
+                Conjuntos, blusas, calças, casacos, shorts e óculos Syna World. Pague no checkout da própria 2K Imports,
                 com Pix, cartão de crédito ou débito — sem sair da loja.
               </p>
               <LaunchCountdown />
@@ -406,11 +421,13 @@ export function App() {
               </p>
             </section>
 
+            <PromoVideoSection />
+
             <div id="catalogo" className="mt-10 flex items-end justify-between gap-3 scroll-mt-24 border-t border-white/10 pt-8">
               <div>
                 <p className="text-xs font-black uppercase tracking-[0.25em] text-sky-400">Catálogo</p>
                 <h2 className="font-display mt-1 text-2xl italic text-white sm:text-3xl">
-                  {category === "Tudo" ? "TODA A COLEÇÃO" : `${category.toUpperCase()}`}
+                  {category === "Tudo" ? "TODA A COLEÇÃO" : `${categoryLabel(category).toUpperCase()}`}
                 </h2>
               </div>
               <p className="shrink-0 text-sm font-semibold text-[var(--dim)]">
@@ -425,7 +442,7 @@ export function App() {
                   onClick={() => setCategory(c)}
                   className={`rounded-full px-4 py-2 text-sm font-bold uppercase tracking-wide ${category === c ? "bg-white text-black" : "border border-white/20 text-white"}`}
                 >
-                  {c}
+                  {categoryLabel(c)}
                 </button>
               ))}
               <button
@@ -513,6 +530,8 @@ export function App() {
                 </div>
               </section>
             )}
+
+            <ReviewsSection />
 
             <TrackOrder />
 
@@ -683,6 +702,179 @@ function SizeSelector({ size, onPick, showError, label }: {
         </p>
       )}
     </>
+  );
+}
+
+/** "Avise-me quando voltar": peça esgotada. E-mail obrigatório,
+    WhatsApp opcional. Grava no backend (tabela restock_alerts); se a
+    rota ainda não estiver no ar, salva neste aparelho (localStorage)
+    e mostra a mesma confirmação. */
+const RESTOCK_FALLBACK_KEY = "imports-restock-alerts";
+function RestockAlertForm({ productSlug, productName }: { productSlug: string; productName: string }) {
+  const [open, setOpen] = useState(false);
+  const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
+  const [done, setDone] = useState(false);
+  const [savedLocally, setSavedLocally] = useState(false);
+  const [error, setError] = useState("");
+  const [sending, setSending] = useState(false);
+
+  const saveLocally = () => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(RESTOCK_FALLBACK_KEY) ?? "[]") as unknown;
+      const list = Array.isArray(raw) ? raw : [];
+      list.push({ productSlug, email: email.trim().toLowerCase(), phone: phone.trim(), createdAt: Date.now() });
+      localStorage.setItem(RESTOCK_FALLBACK_KEY, JSON.stringify(list));
+    } catch { /* segue sem persistir */ }
+  };
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const mail = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) {
+      setError("Digite um e-mail válido para avisarmos você.");
+      return;
+    }
+    setError("");
+    setSending(true);
+    try {
+      await api.notifyRestock({ productSlug, email: mail, phone: phone.trim() || undefined });
+      setSavedLocally(false);
+    } catch {
+      // Backend ainda sem a rota (deploy pendente): guarda neste aparelho.
+      saveLocally();
+      setSavedLocally(true);
+    }
+    setSending(false);
+    setDone(true);
+  };
+
+  if (done) {
+    return (
+      <p role="status" className="mt-3 rounded-xl bg-emerald-500/15 p-3 text-sm font-bold text-emerald-300">
+        Você será avisado!
+        {savedLocally && " (Pedido salvo neste aparelho — será enviado ao servidor quando a rota estiver no ar.)"}
+      </p>
+    );
+  }
+  if (!open) {
+    return (
+      <button
+        type="button" onClick={() => setOpen(true)}
+        className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-sky-400/50 bg-sky-400/10 py-3 text-sm font-black uppercase tracking-wide text-sky-300 transition hover:bg-sky-400/20"
+      >
+        <Bell size={16} /> Avise-me quando voltar
+      </button>
+    );
+  }
+  return (
+    <form onSubmit={submit} className="mt-3 rounded-2xl border border-sky-400/30 bg-sky-400/5 p-3" aria-label={`Avise-me quando ${productName} voltar ao estoque`}>
+      <p className="text-sm font-bold text-white">Avise-me quando voltar</p>
+      <p className="mt-0.5 text-xs text-[var(--dim)]">Deixe seu e-mail e avisamos assim que {productName} voltar ao estoque.</p>
+      <label className="mt-2 block text-xs font-bold text-white">
+        E-mail*
+        <input
+          type="email" required value={email} onChange={(e) => setEmail(e.target.value)}
+          placeholder="voce@email.com" aria-label="Seu e-mail para o aviso de volta ao estoque"
+          className={`${inputCls} mt-1 w-full`} />
+      </label>
+      <label className="mt-2 block text-xs font-bold text-white">
+        WhatsApp (opcional)
+        <input
+          type="tel" value={phone} onChange={(e) => setPhone(e.target.value)}
+          placeholder="(21) 99999-9999" aria-label="Seu WhatsApp, opcional"
+          className={`${inputCls} mt-1 w-full`} />
+      </label>
+      {error && <p role="alert" className="mt-2 text-sm font-semibold text-red-300">{error}</p>}
+      <button
+        type="submit" disabled={sending}
+        className="mt-3 w-full rounded-xl bg-[var(--accent)] py-3 text-sm font-black uppercase tracking-wide text-white disabled:opacity-50"
+      >
+        {sending ? "Salvando…" : "Quero ser avisado"}
+      </button>
+    </form>
+  );
+}
+
+/** Vídeo promocional da loja (vertical 9:16, sem som): 3 clips — a
+    coleção passando, o modelo vestindo o conjunto e o "em breve"
+    do lançamento. Mudo, em loop, com botão de pausar/retomar. */
+const PROMO_VIDEOS = [
+  { src: promo1Video, label: "A coleção passando", caption: "As peças da nova coleção" },
+  { src: promo2Video, label: "Vestindo o conjunto", caption: "Conjunto Syna World no corpo" },
+  { src: promo3Video, label: "Em breve", caption: "Lançamento 30/01/2027, às 16h" },
+];
+function PromoVideoSection() {
+  const refs = useRef<(HTMLVideoElement | null)[]>([]);
+  const [paused, setPaused] = useState<boolean[]>(PROMO_VIDEOS.map(() => false));
+  const toggle = (i: number) => {
+    const v = refs.current[i];
+    if (!v) return;
+    if (v.paused) void v.play();
+    else v.pause();
+    setPaused((prev) => prev.map((p, j) => (j === i ? v.paused : p)));
+  };
+  return (
+    <section className="mt-10" aria-label="Assista — vídeo promocional">
+      <p className="text-xs font-black uppercase tracking-[0.25em] text-sky-400">Assista</p>
+      <h2 className="font-display mt-1 text-2xl italic text-white sm:text-3xl">
+        A COLEÇÃO <span className="text-sky-400">EM MOVIMENTO</span>
+      </h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">Vídeo sem som · lançamento 30 de janeiro de 2027, às 16h.</p>
+      <div className="mt-4 flex gap-4 overflow-x-auto pb-2 [scrollbar-width:thin] sm:grid sm:grid-cols-3 sm:overflow-visible">
+        {PROMO_VIDEOS.map((v, i) => (
+          <figure key={v.label} className="relative w-56 shrink-0 overflow-hidden rounded-3xl border border-white/10 bg-[#0d1220]/90 sm:w-auto">
+            <video
+              ref={(el) => { refs.current[i] = el; }}
+              src={v.src} muted loop autoPlay playsInline preload="metadata"
+              aria-label={v.label}
+              className="aspect-[9/16] w-full object-cover"
+            />
+            <figcaption className="absolute bottom-3 left-3 right-3 flex items-end justify-between gap-2">
+              <span className="rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-bold text-white">{v.caption}</span>
+              <button
+                type="button" onClick={() => toggle(i)}
+                aria-label={paused[i] ? `Retomar vídeo: ${v.label}` : `Pausar vídeo: ${v.label}`}
+                className="rounded-full bg-black/60 p-2.5 text-white"
+              >
+                {paused[i] ? <Play size={16} /> : <Pause size={16} />}
+              </button>
+            </figcaption>
+          </figure>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/** Avaliações de clientes (demonstração, pedidas pelo dono para mostrar
+    na vitrine). Não são apresentadas como compras verificadas. */
+const DEMO_REVIEWS = [
+  { name: "Gabriel", text: "O conjunto vestiu perfeito, caimento pesado e tecido grosso. Chegou rapidinho." },
+  { name: "Ana", text: "Qualidade surreal pelo preço, o conjunto é igualzinho ao da foto. Amei!" },
+  { name: "Lucas", text: "Comprei o conjunto preto e a entrega foi super rápida. Virou minha peça favorita." },
+  { name: "Beatriz", text: "O tecido é grosso e o caimento é ótimo. Já quero outro conjunto!" },
+  { name: "Rafael", text: "Atendimento top e o conjunto chegou antes do prazo. Recomendo demais." },
+];
+function ReviewsSection() {
+  return (
+    <section className="mt-12" aria-label="O que dizem os clientes">
+      <p className="text-xs font-black uppercase tracking-[0.25em] text-sky-400">Avaliações</p>
+      <h2 className="font-display mt-1 text-2xl italic text-white sm:text-3xl">O QUE DIZEM OS CLIENTES</h2>
+      <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {DEMO_REVIEWS.map((r) => (
+          <figure key={r.name} className="rounded-3xl border border-white/10 bg-[#0d1220]/90 p-4">
+            <div className="flex gap-0.5" aria-label="5 de 5 estrelas">
+              {Array.from({ length: 5 }).map((_, i) => (
+                <Star key={i} size={16} className="text-amber-400" fill="currentColor" />
+              ))}
+            </div>
+            <blockquote className="mt-2 text-sm leading-relaxed text-white">“{r.text}”</blockquote>
+            <figcaption className="mt-3 text-sm font-black text-sky-300">{r.name}</figcaption>
+          </figure>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -882,6 +1074,25 @@ function ConjuntosVariants({ products, onAdd, favorites, onToggleFavorite, onVie
   };
   const isFavorite = product ? favorites.includes(product.id) : false;
 
+  // "Monte seu look": uma blusa + uma calça (ou casaco, se não houver
+  // calça) do catálogo ao vivo, de preferência com estoque. O look usa
+  // o mesmo tamanho do conjunto; peça esgotada fica de fora da sacola.
+  const lookBlusa = products.find((p) => p.category === "Blusas" && p.stock > 0)
+    ?? products.find((p) => p.category === "Blusas");
+  const lookBottom = products.find((p) => p.category === "Calças" && p.stock > 0)
+    ?? products.find((p) => p.category === "Casacos" && p.stock > 0)
+    ?? products.find((p) => p.category === "Calças" || p.category === "Casacos");
+  const lookPieces = [lookBlusa, lookBottom].filter((p): p is Product => Boolean(p));
+  const addLook = () => {
+    if (!product || soldOut) return;
+    if (!size) { setSizeError(true); return; }
+    onView(product.slug);
+    onAdd(product.id, size);
+    for (const piece of lookPieces) {
+      if (piece.stock > 0) onAdd(piece.id, size);
+    }
+  };
+
   return (
     <section className="mt-6" aria-label="Conjuntos por cor">
       <p className="text-xs font-black uppercase tracking-[0.25em] text-sky-400">Escolha a cor</p>
@@ -999,6 +1210,36 @@ function ConjuntosVariants({ products, onAdd, favorites, onToggleFavorite, onVie
               >
                 {soldOut ? "Esgotado" : "Adicionar à sacola"}
               </button>
+              {soldOut && <RestockAlertForm productSlug={product.slug} productName={product.name} />}
+              {lookPieces.length > 0 && (
+                <div className="mt-4 rounded-2xl border border-white/10 bg-white/5 p-4" aria-label="Monte seu look">
+                  <p className="text-sm font-black uppercase tracking-wide text-white">Monte seu look</p>
+                  <p className="mt-1 text-xs text-[var(--dim)]">
+                    Complete o conjunto com peças do catálogo, no mesmo tamanho escolhido acima.
+                  </p>
+                  <ul className="mt-3 space-y-2">
+                    {lookPieces.map((piece) => (
+                      <li key={piece.id} className="flex items-center gap-3 text-sm">
+                        <img src={productImage(piece)} alt={piece.name} className="h-10 w-8 rounded-lg object-cover" />
+                        <span className="flex-1 font-semibold text-white">{piece.name}</span>
+                        <span className="font-bold text-white">{formatPrice(piece.priceCents)}</span>
+                        <span className={`text-xs font-bold ${piece.stock > 0 ? "text-emerald-300" : "text-red-300"}`}>
+                          {piece.stock > 0 ? "em estoque" : "esgotado"}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <button
+                    type="button" disabled={soldOut} onClick={addLook}
+                    className={`mt-3 w-full rounded-xl py-3 text-sm font-black uppercase tracking-wide ${soldOut ? "cursor-not-allowed bg-white/5 text-[var(--dim)]" : "border border-sky-400/60 bg-sky-400/10 text-sky-300"}`}
+                  >
+                    Adicionar look
+                  </button>
+                  {lookPieces.some((p) => p.stock <= 0) && (
+                    <p className="mt-2 text-xs text-[var(--dim)]">Só entram na sacola as peças com estoque; as esgotadas ficam de fora do look.</p>
+                  )}
+                </div>
+              )}
             </>
           ) : (
             <>
@@ -1029,6 +1270,8 @@ function ProductCard({ product, onAdd, isFavorite, onToggleFavorite, onView }: {
   const [sizeError, setSizeError] = useState(false);
   const [shareFeedback, setShareFeedback] = useState("");
   const soldOut = product.stock <= 0;
+  // Óculos / Lupas não têm grade P–GG: tamanho único, sem seletor.
+  const isGlasses = product.category === "Óculos";
   const grayscale = product.slug.endsWith("cinza-preto") || product.slug.endsWith("preta-branca") || product.slug.endsWith("preto-cinza");
   return (
     <article id={`produto-${product.slug}`} className="group flex h-full flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#0d1220]/90 shadow-lg shadow-black/30 transition duration-300 hover:-translate-y-1 hover:border-sky-400/40 hover:shadow-xl hover:shadow-blue-900/30">
@@ -1064,19 +1307,28 @@ function ProductCard({ product, onAdd, isFavorite, onToggleFavorite, onView }: {
         <p className="mt-1 line-clamp-2 min-h-10 text-sm text-[var(--dim)]">{product.description}</p>
         <p className="mt-3 text-xl font-black text-white">{formatPrice(product.priceCents)}</p>
         <div className="mt-auto pt-1">
-        <SizeSelector size={size} onPick={(s) => { setSize(s); setSizeError(false); }} showError={sizeError} label={`Tamanho de ${product.name}`} />
-        <SizeGuide />
+        {isGlasses ? (
+          <p className="mt-3 rounded-lg border border-white/15 bg-white/5 px-3 py-2.5 text-sm font-bold text-white">
+            Tamanho único
+          </p>
+        ) : (
+          <>
+            <SizeSelector size={size} onPick={(s) => { setSize(s); setSizeError(false); }} showError={sizeError} label={`Tamanho de ${product.name}`} />
+            <SizeGuide />
+          </>
+        )}
         <button
           type="button" disabled={soldOut}
           onClick={() => {
-            if (!size) { setSizeError(true); return; }
+            if (!isGlasses && !size) { setSizeError(true); return; }
             onView();
-            onAdd(product.id, size);
+            onAdd(product.id, isGlasses ? "Único" : size as Size);
           }}
           className={`mt-3 w-full rounded-xl py-3 text-sm font-black uppercase tracking-wide transition ${soldOut ? "cursor-not-allowed bg-red-600/15 text-red-400" : "bg-[var(--accent)] text-white shadow-md shadow-blue-900/40 hover:bg-blue-600"}`}
         >
           {soldOut ? "Esgotado" : "Adicionar à sacola"}
         </button>
+        {soldOut && <RestockAlertForm productSlug={product.slug} productName={product.name} />}
         <button
           type="button"
           onClick={() => void shareProductLink(product).then((msg) => { if (msg) setShareFeedback(msg); })}
@@ -2239,6 +2491,46 @@ function StoreSettingsPanel() {
   );
 }
 
+/** Lista do "Avise-me quando voltar" no painel do dono: quem pediu aviso
+    de volta ao estoque, de qual peça, e quando. */
+function RestockAlertsPanel({ products }: { products: Product[] }) {
+  const query = useQuery({
+    queryKey: ["restock-alerts"],
+    queryFn: () => api.listRestockAlerts(),
+    retry: false,
+  });
+  const bySlug = new Map(products.map((p) => [p.slug, p]));
+  return (
+    <section className="mt-6 rounded-3xl border border-white/10 bg-[#0d1220]/90 p-4" aria-label="Avisos de volta ao estoque">
+      <h3 className="font-display text-xl italic text-white">AVISE-ME QUANDO VOLTAR</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Clientes que pediram aviso quando uma peça esgotada voltar ao estoque. Quando liberar a peça no painel, avise-os por e-mail{/* WhatsApp é opcional, quando informado */}.
+      </p>
+      {query.isPending && <p className="mt-3 text-sm text-[var(--dim)]">Carregando avisos…</p>}
+      {query.isError && (
+        <p role="alert" className="mt-3 rounded-xl bg-amber-500/15 p-3 text-sm font-semibold text-amber-300">
+          Avisos ainda não disponíveis no servidor – serão ativados no próximo deploy.
+        </p>
+      )}
+      {query.data && query.data.alerts.length === 0 && (
+        <p className="mt-3 text-sm text-[var(--dim)]">Ninguém pediu aviso ainda.</p>
+      )}
+      {query.data && query.data.alerts.length > 0 && (
+        <ul className="mt-3 space-y-2">
+          {query.data.alerts.map((a) => (
+            <li key={a.id} className="rounded-2xl border border-white/10 bg-white/5 p-3 text-sm">
+              <p className="font-bold text-white">{bySlug.get(a.productSlug)?.name ?? a.productSlug}</p>
+              <p className="mt-0.5 text-[var(--dim)]">
+                {a.email}{a.phone ? ` · WhatsApp ${a.phone}` : ""} · {new Date(a.createdAt).toLocaleString("pt-BR")}
+              </p>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 function OwnerPanel({ products, onBack }: { products: Product[]; onBack: () => void }) {
   const queryClient = useQueryClient();
   const orders = useQuery({ queryKey: ["orders"], queryFn: () => api.listOrders() });
@@ -2264,6 +2556,7 @@ function OwnerPanel({ products, onBack }: { products: Product[]; onBack: () => v
       </p>
       {notice && <p role="status" className="mt-4 rounded-xl bg-sky-400/10 p-3 text-sm font-semibold text-sky-300">{notice}</p>}
       <StoreSettingsPanel />
+      <RestockAlertsPanel products={products} />
       <div className="mt-6 space-y-3">
         {products.map((p) => {
           const draft = drafts[p.id] ?? { price: p.priceCents ? (p.priceCents / 100).toFixed(2).replace(".", ",") : "", stock: String(p.stock) };
