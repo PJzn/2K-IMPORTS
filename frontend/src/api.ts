@@ -1,0 +1,153 @@
+// Cliente REST da 2K Imports para fora da Muse.
+// Baseado em client/src/api.ts do projeto portátil: POST /api/<acao>
+// no backend do Render (VITE_API_URL), sem @hatch/space-sdk.
+//
+// Diferenças para a API do artefato, normalizadas aqui para o App.tsx
+// não precisar mudar de forma:
+// - getStore do Render devolve só { products } (sem isOwner). O painel
+//   do dono é liberado por token: quem tem o ADMIN_TOKEN guardado no
+//   navegador (localStorage "imports-admin-token") vê o botão Painel.
+// - getOrderStatus do Render devolve o pedido cru (sem { order }, sem
+//   items, com createdAt/paymentExpiresAt em milissegundos). Aqui ele
+//   vira { order: {...} } com datas em ISO e items: [] (o backend não
+//   devolve os itens nessa rota; a tela de confirmação só não lista
+//   as peças, o resto — QR Code, contagem, status — funciona).
+// - listOrders do Render devolve pedidos crus; aqui ganham addressLine,
+//   emailNotified/whatsappNotified (booleanos) e datas em ISO.
+const API_URL = (import.meta as any).env?.VITE_API_URL || "";
+
+export type Product = {
+  id: number;
+  slug: string;
+  name: string;
+  category: string;
+  description: string;
+  priceCents: number;
+  stock: number;
+  imageKey: string;
+};
+
+export type OrderItem = { name: string; size: string; qty: number; unitPriceCents: number };
+
+export type Order = {
+  code: string;
+  status: string;
+  paymentMethod: string;
+  paymentStatus: string;
+  paymentDetail: string | null;
+  pixQrBase64: string | null;
+  pixCopyPaste: string | null;
+  totalCents: number;
+  customerName: string;
+  customerEmail?: string;
+  customerPhone?: string;
+  addressLine?: string;
+  createdAt: string;
+  paymentExpiresAt: string | null;
+  whatsappNotified: boolean;
+  emailNotified: boolean;
+  whatsappNoticeDetail?: string | null;
+  emailNoticeDetail?: string | null;
+  items: OrderItem[];
+};
+
+export type CreateOrderArgs = {
+  items: { productId: number; size: "P" | "M" | "G" | "GG"; qty: number }[];
+  customer: { name: string; email: string; phone: string; cpf: string };
+  address: {
+    cep: string;
+    street: string;
+    number: string;
+    complement?: string;
+    district: string;
+    city: string;
+    state: string;
+  };
+  payment: {
+    method: "pix" | "credit" | "debit";
+    cardToken?: string;
+    paymentMethodId?: string;
+    issuerId?: string;
+    installments: number;
+  };
+};
+
+function adminToken(): string | null {
+  try {
+    return localStorage.getItem("imports-admin-token") || null;
+  } catch {
+    return null;
+  }
+}
+
+async function call<T>(action: string, args: any = {}, token?: string | null): Promise<T> {
+  if (!API_URL) throw new Error("VITE_API_URL não configurada. No Cloudflare Pages, defina a variável com a URL do backend no Render.");
+  const res = await fetch(`${API_URL}/api/${action}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(token ? { "X-Admin-Token": token } : {}) },
+    body: JSON.stringify(args),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error || `Erro ${res.status}`);
+  return data as T;
+}
+
+const toIso = (v: unknown): string | null => {
+  if (v === null || v === undefined) return null;
+  if (typeof v === "number") return new Date(v).toISOString();
+  return String(v);
+};
+
+function toOrder(raw: any, items?: OrderItem[]): Order {
+  return {
+    code: raw.code,
+    status: raw.status,
+    paymentMethod: raw.paymentMethod,
+    paymentStatus: raw.paymentStatus,
+    paymentDetail: raw.paymentDetail ?? null,
+    pixQrBase64: raw.pixQrBase64 ?? null,
+    pixCopyPaste: raw.pixCopyPaste ?? null,
+    totalCents: raw.totalCents,
+    customerName: raw.customerName,
+    customerEmail: raw.customerEmail,
+    customerPhone: raw.customerPhone,
+    addressLine:
+      raw.addressLine ??
+      (raw.street
+        ? `${raw.street}, ${raw.number}${raw.complement ? ` - ${raw.complement}` : ""}, ${raw.district}, ${raw.city}/${raw.state}, CEP ${raw.cep}`
+        : undefined),
+    createdAt: toIso(raw.createdAt) ?? new Date().toISOString(),
+    paymentExpiresAt: toIso(raw.paymentExpiresAt),
+    whatsappNotified: Boolean(raw.whatsappNotified ?? raw.whatsappNotifiedAt),
+    emailNotified: Boolean(raw.emailNotified ?? raw.emailNotifiedAt),
+    whatsappNoticeDetail: raw.whatsappNoticeDetail ?? null,
+    emailNoticeDetail: raw.emailNoticeDetail ?? null,
+    items: items ?? raw.items ?? [],
+  };
+}
+
+export const api = {
+  getStore: async (): Promise<{ products: Product[]; isOwner: boolean }> => {
+    const data = await call<{ products: Product[] }>("getStore");
+    return { products: data.products ?? [], isOwner: Boolean(adminToken()) };
+  },
+  listOrders: async (): Promise<{ orders: Order[] }> => {
+    const data = await call<{ orders: any[] }>("listOrders", {}, adminToken());
+    return { orders: (data.orders ?? []).map((o: any) => toOrder(o, o.items)) };
+  },
+  updateProduct: (args: { productId: number; priceCents: number; stock: number }) =>
+    call<{ ok: boolean }>("updateProduct", args, adminToken()),
+  getOrderStatus: async (code: string): Promise<{ order: Order | null }> => {
+    const raw: any = await call("getOrderStatus", { code });
+    // O backend REST devolve o pedido direto (sem { order } e sem items).
+    if (!raw || !raw.code) return { order: null };
+    return { order: toOrder(raw, []) };
+  },
+  createOrder: (args: CreateOrderArgs) =>
+    call<{ code: string; totalCents?: number; paymentStatus: string }>("createOrder", args),
+  recordPaymentResult: (args: any) => call("recordPaymentResult", args),
+  cancelOrder: (code: string) => call<{ ok: boolean }>("cancelOrder", { code }),
+  expireOrder: (code: string) => call<{ ok: boolean }>("expireOrder", { code }),
+  markEmailNotified: (args: any) => call("markEmailNotified", args),
+  markWhatsappNotified: (args: any) => call("markWhatsappNotified", args),
+};
