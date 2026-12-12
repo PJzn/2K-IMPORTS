@@ -26,16 +26,32 @@ const MP_PUBLIC_KEY =
   "APP_USR-8825be01-2978-4a91-91cf-f0b8970914de"; // chave pública: pode ir ao frontend
 const IMAGES: Record<string, string> = {
   conjunto: conjuntoImg, blusa: blusaImg, calca: calcaImg, casaco: casacoImg,
+  "conjunto-azul": conjuntoAzulFlat, "conjunto-rosa": conjuntoRosaFlat,
+  "conjunto-preto": conjuntoPretoFlat, "conjunto-branco-azul": conjuntoBrancoAzulFlat,
+  "conjunto-preto-branco": conjuntoPretoBrancoFlat,
 };
+// Foto de identificação de cada produto: cada conjunto aparece com a
+// sua foto chapada (a cor certa), não com a foto genérica de conjunto.
+// Assim o dono reconhece a peça no painel e o cliente na vitrine/sacola.
+function productImage(p: { slug: string; imageKey: string }): string {
+  // A foto chapada de cada conjunto é identificada pelo slug (o banco
+  // ao vivo ainda guarda imageKey "conjunto" nos 2 conjuntos antigos);
+  // os 3 novos já nascem com imageKey próprio, que também resolve aqui.
+  const bySlug: Record<string, string> = {
+    "conjunto-azul-preto": conjuntoAzulFlat, "conjunto-rosa": conjuntoRosaFlat,
+    "conjunto-cinza-preto": conjuntoPretoFlat, "conjunto-branco-azul": conjuntoBrancoAzulFlat,
+    "conjunto-preto-branco": conjuntoPretoBrancoFlat,
+  };
+  return bySlug[p.slug] ?? IMAGES[p.imageKey] ?? IMAGES.conjunto;
+}
 const CATEGORIES = ["Tudo", "Conjuntos", "Blusas", "Calças", "Casacos"] as const;
 
 /**
  * Variantes de cor dos conjuntos (só na aba Conjuntos).
  * Cada cor tem a foto chapada + a foto com modelo vestindo.
- * `productSlug` liga a cor ao produto que já existe no backend
- * (preço e estoque vêm de lá, nada inventado aqui). Cores sem
- * produto no backend ainda não têm preço/estoque e aparecem
- * como "em breve" até o dono definir no painel.
+ * `productSlug` liga a cor ao produto real no backend (preço e estoque
+ * vêm de lá, nada inventado aqui). Desde a migração 0006, as 5 cores
+ * têm produto no backend — nenhuma aparece mais como "em breve".
  */
 type ConjuntoVariant = {
   id: string;
@@ -47,10 +63,10 @@ type ConjuntoVariant = {
 };
 const CONJUNTO_VARIANTS: ConjuntoVariant[] = [
   { id: "azul", label: "Azul claro", swatch: "linear-gradient(135deg,#7cc7f2 50%,#e8f4fd 50%)", flat: conjuntoAzulFlat, model: modeloAzul, productSlug: "conjunto-azul-preto" },
-  { id: "rosa", label: "Rosa", swatch: "linear-gradient(135deg,#f7a8c4 50%,#ffffff 50%)", flat: conjuntoRosaFlat, model: modeloRosa, productSlug: null },
+  { id: "rosa", label: "Rosa", swatch: "linear-gradient(135deg,#f7a8c4 50%,#ffffff 50%)", flat: conjuntoRosaFlat, model: modeloRosa, productSlug: "conjunto-rosa" },
   { id: "preto", label: "Preto / Cinza", swatch: "linear-gradient(135deg,#111111 50%,#9ca3af 50%)", flat: conjuntoPretoFlat, model: modeloPreto, productSlug: "conjunto-cinza-preto" },
-  { id: "branco-azul", label: "Branco / Azul", swatch: "linear-gradient(135deg,#ffffff 50%,#7cc7f2 50%)", flat: conjuntoBrancoAzulFlat, model: modeloBrancoAzul, productSlug: null },
-  { id: "preto-branco", label: "Preto / Branco", swatch: "linear-gradient(135deg,#111111 50%,#ffffff 50%)", flat: conjuntoPretoBrancoFlat, model: modeloPretoBranco, productSlug: null },
+  { id: "branco-azul", label: "Branco / Azul", swatch: "linear-gradient(135deg,#ffffff 50%,#7cc7f2 50%)", flat: conjuntoBrancoAzulFlat, model: modeloBrancoAzul, productSlug: "conjunto-branco-azul" },
+  { id: "preto-branco", label: "Preto / Branco", swatch: "linear-gradient(135deg,#111111 50%,#ffffff 50%)", flat: conjuntoPretoBrancoFlat, model: modeloPretoBranco, productSlug: "conjunto-preto-branco" },
 ];
 const SIZES = ["P", "M", "G", "GG"] as const;
 type Size = (typeof SIZES)[number];
@@ -303,7 +319,7 @@ export function App() {
                 <ul className="mt-4 space-y-4">
                   {cartLines.map(({ item, product }) => (
                     <li key={`${item.productId}-${item.size}`} className="flex gap-3">
-                      <img src={IMAGES[product.imageKey]} alt={product.name} className="h-20 w-16 rounded-xl object-cover" />
+                      <img src={productImage(product)} alt={product.name} className="h-20 w-16 rounded-xl object-cover" />
                       <div className="flex-1">
                         <p className="font-bold text-white">{product.name}</p>
                         <p className="text-sm text-[var(--dim)]">Tamanho {item.size} · {formatPrice(product.priceCents)}</p>
@@ -344,7 +360,8 @@ export function App() {
  * Escolher uma cor mostra SÓ aquele conjunto: desliza pro lado para ver
  * a foto chapada, o modelo vestindo e um detalhe aproximado do modelo.
  * Preço e estoque são sempre os do backend (produto ligado pela cor);
- * cores sem produto no backend aparecem como "em breve".
+ * as 5 cores têm produto real no backend; "em breve" só aparece se
+ * o produto ainda não existir no banco (ex.: antes do deploy).
  */
 function ConjuntosVariants({ products, onAdd }: { products: Product[]; onAdd: (id: number, size: Size) => void }) {
   const [variantId, setVariantId] = useState(CONJUNTO_VARIANTS[0].id);
@@ -506,7 +523,7 @@ function ProductCard({ product, onAdd }: { product: Product; onAdd: (id: number,
     <article className="overflow-hidden rounded-3xl border border-white/10 bg-[#0d1220]/90">
       <div className="relative">
         <img
-          src={IMAGES[product.imageKey]} alt={product.name} loading="lazy"
+          src={productImage(product)} alt={product.name} loading="lazy"
           className={`aspect-[4/5] w-full object-cover ${soldOut ? "opacity-80" : ""} ${grayscale ? "saturate-[0.35]" : ""}`}
         />
         {soldOut && (
@@ -1223,7 +1240,7 @@ function Checkout({ lines, totalCents, onBack, onDone }: {
             <ul className="mt-3 space-y-3">
               {lines.map(({ item, product }) => (
                 <li key={`${item.productId}-${item.size}`} className="flex items-center gap-3 text-sm">
-                  <img src={IMAGES[product.imageKey]} alt={product.name} className="h-12 w-10 rounded-lg object-cover" />
+                  <img src={productImage(product)} alt={product.name} className="h-12 w-10 rounded-lg object-cover" />
                   <span className="flex-1 text-white">{item.qty}x {product.name} <span className="text-[var(--dim)]">({item.size})</span></span>
                   <span className="font-bold text-white">{formatPrice(product.priceCents * item.qty)}</span>
                 </li>
@@ -1610,7 +1627,7 @@ function OwnerPanel({ products, onBack }: { products: Product[]; onBack: () => v
           const draft = drafts[p.id] ?? { price: p.priceCents ? (p.priceCents / 100).toFixed(2).replace(".", ",") : "", stock: String(p.stock) };
           return (
             <div key={p.id} className="flex flex-wrap items-center gap-3 rounded-3xl border border-white/10 bg-[#0d1220]/90 p-4">
-              <img src={IMAGES[p.imageKey]} alt={p.name} className="h-16 w-12 rounded-xl object-cover" />
+              <img src={productImage(p)} alt={p.name} className="h-16 w-12 rounded-xl object-cover" />
               <div className="min-w-44 flex-1">
                 <p className="font-bold text-white">{p.name}</p>
                 <p className="text-sm text-[var(--dim)]">{formatPrice(p.priceCents)} · estoque {p.stock}{p.stock <= 0 ? " · esgotado" : ""}</p>
