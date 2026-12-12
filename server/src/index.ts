@@ -253,6 +253,22 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
   },
 };
 
+// Na subida do servidor, garante os 3 conjuntos novos no banco ao vivo
+// (idempotente, por slug): é isso que aplica a migração 0006 no Render,
+// sem precisar de db:migrate no Build Command e sem tocar nos dados
+// existentes. Preço inicial R$ 264,90 (o do conjunto cinza/preto),
+// estoque 0 — o dono libera cada cor no painel.
+const NEW_CONJUNTOS = [
+  { slug: "conjunto-rosa", name: "Conjunto Syna World Rosa", category: "Conjuntos", description: "Conjunto Syna World rosa e branco, camiseta + bermuda com logo grafite.", priceCents: 26490, stock: 0, imageKey: "conjunto-rosa", sort: 9 },
+  { slug: "conjunto-branco-azul", name: "Conjunto Syna World Branco/Azul", category: "Conjuntos", description: "Conjunto Syna World branco e azul, camiseta + bermuda com logo grafite.", priceCents: 26490, stock: 0, imageKey: "conjunto-branco-azul", sort: 10 },
+  { slug: "conjunto-preto-branco", name: "Conjunto Syna World Preto/Branco", category: "Conjuntos", description: "Conjunto Syna World preto e branco, camiseta + bermuda com logo grafite.", priceCents: 26490, stock: 0, imageKey: "conjunto-preto-branco", sort: 11 },
+];
+try {
+  await db.insert(products).values(NEW_CONJUNTOS).onConflictDoNothing();
+} catch (e) {
+  console.error("Falha ao garantir novos conjuntos:", e);
+}
+
 Bun.serve({
   port: PORT,
   async fetch(req) {
