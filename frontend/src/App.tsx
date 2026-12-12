@@ -9,6 +9,17 @@ import conjuntoImg from "./assets/conjunto.webp";
 import blusaImg from "./assets/blusa.webp";
 import calcaImg from "./assets/calca.webp";
 import casacoImg from "./assets/casaco.webp";
+// Conjuntos — fotos chapadas enviadas pelo Lima + fotos com modelo vestindo.
+import conjuntoAzulFlat from "./assets/conjunto-azul.jpg";
+import conjuntoRosaFlat from "./assets/conjunto-rosa.jpg";
+import conjuntoPretoFlat from "./assets/conjunto-preto.jpg";
+import conjuntoBrancoAzulFlat from "./assets/conjunto-branco-azul.jpg";
+import conjuntoPretoBrancoFlat from "./assets/conjunto-preto-branco.jpg";
+import modeloAzul from "./assets/modelo-azul.webp";
+import modeloRosa from "./assets/modelo-rosa.webp";
+import modeloPreto from "./assets/modelo-preto.webp";
+import modeloBrancoAzul from "./assets/modelo-branco-azul.webp";
+import modeloPretoBranco from "./assets/modelo-preto-branco.webp";
 
 const MP_PUBLIC_KEY =
   (import.meta as any).env?.VITE_MERCADOPAGO_PUBLIC_KEY ||
@@ -17,6 +28,30 @@ const IMAGES: Record<string, string> = {
   conjunto: conjuntoImg, blusa: blusaImg, calca: calcaImg, casaco: casacoImg,
 };
 const CATEGORIES = ["Tudo", "Conjuntos", "Blusas", "Calças", "Casacos"] as const;
+
+/**
+ * Variantes de cor dos conjuntos (só na aba Conjuntos).
+ * Cada cor tem a foto chapada + a foto com modelo vestindo.
+ * `productSlug` liga a cor ao produto que já existe no backend
+ * (preço e estoque vêm de lá, nada inventado aqui). Cores sem
+ * produto no backend ainda não têm preço/estoque e aparecem
+ * como "em breve" até o dono definir no painel.
+ */
+type ConjuntoVariant = {
+  id: string;
+  label: string;
+  swatch: string; // fundo do quadradinho de cor
+  flat: string;
+  model: string;
+  productSlug: string | null;
+};
+const CONJUNTO_VARIANTS: ConjuntoVariant[] = [
+  { id: "azul", label: "Azul claro", swatch: "linear-gradient(135deg,#7cc7f2 50%,#e8f4fd 50%)", flat: conjuntoAzulFlat, model: modeloAzul, productSlug: "conjunto-azul-preto" },
+  { id: "rosa", label: "Rosa", swatch: "linear-gradient(135deg,#f7a8c4 50%,#ffffff 50%)", flat: conjuntoRosaFlat, model: modeloRosa, productSlug: null },
+  { id: "preto", label: "Preto / Cinza", swatch: "linear-gradient(135deg,#111111 50%,#9ca3af 50%)", flat: conjuntoPretoFlat, model: modeloPreto, productSlug: "conjunto-cinza-preto" },
+  { id: "branco-azul", label: "Branco / Azul", swatch: "linear-gradient(135deg,#ffffff 50%,#7cc7f2 50%)", flat: conjuntoBrancoAzulFlat, model: modeloBrancoAzul, productSlug: null },
+  { id: "preto-branco", label: "Preto / Branco", swatch: "linear-gradient(135deg,#111111 50%,#ffffff 50%)", flat: conjuntoPretoBrancoFlat, model: modeloPretoBranco, productSlug: null },
+];
 const SIZES = ["P", "M", "G", "GG"] as const;
 type Size = (typeof SIZES)[number];
 type CartItem = { productId: number; size: Size; qty: number };
@@ -211,11 +246,15 @@ export function App() {
             {store.isPending && <p className="flex items-center gap-2 py-16 text-[var(--dim)]"><Loader2 className="animate-spin" size={18} /> Carregando a loja…</p>}
             {store.error && <p className="py-16 text-red-400">Não foi possível carregar a loja. Recarregue a página.</p>}
 
-            <section className="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4" aria-label="Produtos">
-              {visible.map((product) => (
-                <ProductCard key={product.id} product={product} onAdd={addToCart} />
-              ))}
-            </section>
+            {category === "Conjuntos" ? (
+              <ConjuntosVariants products={products} onAdd={addToCart} />
+            ) : (
+              <section className="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4" aria-label="Produtos">
+                {visible.map((product) => (
+                  <ProductCard key={product.id} product={product} onAdd={addToCart} />
+                ))}
+              </section>
+            )}
 
             <footer className="mt-16 border-t border-white/10 pt-6 text-sm text-[var(--dim)]">
               <p className="font-display italic text-white">2K IMPORTS<span className="text-sky-400">.</span></p>
@@ -297,6 +336,155 @@ export function App() {
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * Aba Conjuntos: quadradinhos de cor + carrossel do conjunto escolhido.
+ * Escolher uma cor mostra SÓ aquele conjunto: desliza pro lado para ver
+ * a foto chapada, o modelo vestindo e um detalhe aproximado do modelo.
+ * Preço e estoque são sempre os do backend (produto ligado pela cor);
+ * cores sem produto no backend aparecem como "em breve".
+ */
+function ConjuntosVariants({ products, onAdd }: { products: Product[]; onAdd: (id: number, size: Size) => void }) {
+  const [variantId, setVariantId] = useState(CONJUNTO_VARIANTS[0].id);
+  const [slide, setSlide] = useState(0);
+  const [size, setSize] = useState<Size>("M");
+  const trackRef = useRef<HTMLDivElement>(null);
+  const variant = CONJUNTO_VARIANTS.find((v) => v.id === variantId) ?? CONJUNTO_VARIANTS[0];
+  const product = variant.productSlug ? products.find((p) => p.slug === variant.productSlug) : undefined;
+  const soldOut = !product || product.stock <= 0;
+
+  const slides = [
+    { label: "Foto do produto", src: variant.flat, zoom: false },
+    { label: "Vestindo", src: variant.model, zoom: false },
+    { label: "Detalhe", src: variant.model, zoom: true },
+  ];
+
+  const goTo = (i: number) => {
+    const el = trackRef.current;
+    if (!el) return;
+    el.scrollTo({ left: i * el.clientWidth, behavior: "smooth" });
+  };
+  const onScroll = () => {
+    const el = trackRef.current;
+    if (!el || el.clientWidth === 0) return;
+    setSlide(Math.round(el.scrollLeft / el.clientWidth));
+  };
+  const pickColor = (id: string) => {
+    setVariantId(id);
+    setSlide(0);
+    setSize("M");
+    trackRef.current?.scrollTo({ left: 0 });
+  };
+
+  return (
+    <section className="mt-6" aria-label="Conjuntos por cor">
+      <p className="text-xs font-black uppercase tracking-[0.25em] text-sky-400">Escolha a cor</p>
+      <div className="mt-3 flex flex-wrap gap-3" role="tablist" aria-label="Cores dos conjuntos">
+        {CONJUNTO_VARIANTS.map((v) => (
+          <button
+            key={v.id} type="button" role="tab" aria-selected={variant.id === v.id}
+            onClick={() => pickColor(v.id)}
+            title={v.label}
+            className={`flex flex-col items-center gap-1.5 ${variant.id === v.id ? "" : "opacity-70"}`}
+          >
+            <span
+              aria-hidden
+              className={`block h-10 w-10 rounded-lg border-2 ${variant.id === v.id ? "border-white ring-2 ring-sky-400" : "border-white/30"}`}
+              style={{ background: v.swatch }}
+            />
+            <span className={`text-[11px] font-bold ${variant.id === v.id ? "text-white" : "text-[var(--dim)]"}`}>{v.label}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="mt-5 overflow-hidden rounded-3xl border border-white/10 bg-[#0d1220]/90">
+        <div
+          ref={trackRef} onScroll={onScroll}
+          className="flex snap-x snap-mandatory overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          aria-label={`Fotos do conjunto ${variant.label} — deslize para o lado`}
+        >
+          {slides.map((s, i) => (
+            <figure key={s.label} className="relative min-w-full snap-center">
+              <img
+                src={s.src} alt={`${s.label} — conjunto Syna World ${variant.label}`} loading={i === 0 ? "eager" : "lazy"}
+                className={`aspect-[4/5] w-full object-cover sm:aspect-[16/10] ${s.zoom ? "scale-[1.8] object-[50%_20%]" : ""}`}
+              />
+              <figcaption className="absolute bottom-3 left-3 rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-bold uppercase tracking-widest text-white">
+                {s.label}
+              </figcaption>
+              <span className="absolute bottom-3 right-3 rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-bold text-white">
+                {i + 1} / {slides.length}
+              </span>
+            </figure>
+          ))}
+        </div>
+        <div className="flex items-center justify-between gap-3 p-4">
+          <button
+            type="button" onClick={() => goTo(Math.max(0, slide - 1))} disabled={slide === 0}
+            aria-label="Foto anterior"
+            className="rounded-full border border-white/20 px-3 py-2 text-sm font-bold text-white disabled:opacity-40"
+          >
+            ← Anterior
+          </button>
+          <div className="flex gap-2" aria-label="Escolher foto">
+            {slides.map((s, i) => (
+              <button
+                key={s.label} type="button" onClick={() => goTo(i)} aria-label={`Ver ${s.label}`}
+                className={`h-2.5 rounded-full transition-all ${slide === i ? "w-7 bg-white" : "w-2.5 bg-white/30"}`}
+              />
+            ))}
+          </div>
+          <button
+            type="button" onClick={() => goTo(Math.min(slides.length - 1, slide + 1))} disabled={slide === slides.length - 1}
+            aria-label="Próxima foto"
+            className="rounded-full border border-white/20 px-3 py-2 text-sm font-bold text-white disabled:opacity-40"
+          >
+            Próxima →
+          </button>
+        </div>
+        <div className="border-t border-white/10 p-4">
+          <h3 className="font-bold leading-snug text-white">Conjunto Syna World — {variant.label}</h3>
+          <p className="mt-1 text-sm text-[var(--dim)]">Camiseta + bermuda Syna World. Deslize para ver a peça e o modelo vestindo.</p>
+          {product ? (
+            <>
+              <p className="mt-3 text-xl font-black text-white">{formatPrice(product.priceCents)}</p>
+              <p className="text-sm text-[var(--dim)]">{product.name}{product.stock <= 0 ? " · Esgotado" : ` · ${product.stock} em estoque`}</p>
+              <div className="mt-3 flex gap-1.5" aria-label="Tamanho">
+                {SIZES.map((s) => (
+                  <button
+                    key={s} type="button" onClick={() => setSize(s)} aria-pressed={size === s}
+                    aria-label={`Tamanho ${s}`}
+                    className={`flex-1 rounded-lg py-2 text-sm font-bold ${size === s ? "bg-white text-black" : "border border-white/20 text-white"}`}
+                  >
+                    {s}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button" disabled={soldOut}
+                onClick={() => onAdd(product.id, size)}
+                className={`mt-3 w-full rounded-xl py-3 text-sm font-black uppercase tracking-wide ${soldOut ? "cursor-not-allowed bg-red-600/15 text-red-400" : "bg-[var(--accent)] text-white"}`}
+              >
+                {soldOut ? "Esgotado" : "Adicionar à sacola"}
+              </button>
+            </>
+          ) : (
+            <>
+              <p className="mt-3 text-xl font-black text-white">Em breve</p>
+              <p className="text-sm text-[var(--dim)]">Preço e estoque desta cor ainda serão definidos pelo dono da loja.</p>
+              <button
+                type="button" disabled
+                className="mt-3 w-full cursor-not-allowed rounded-xl bg-red-600/15 py-3 text-sm font-black uppercase tracking-wide text-red-400"
+              >
+                Em breve
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </section>
   );
 }
 
