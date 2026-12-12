@@ -6,9 +6,10 @@
 // Mercado Pago (mercadopago.ts) e ao Resend (email.ts).
 // start: `bun run start` (ou `bun server/src/index.ts` em dev).
 import { asc, eq } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "./db";
-import { orderItems, orders, products } from "./schema";
+import { orderItems, orders, products, storeSettings } from "./schema";
 import { cancelPayment, createPayment, getPayment } from "./mercadopago";
 import { confirmationEmailHtml, sendConfirmationEmail } from "./email";
 
@@ -131,12 +132,24 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
     await db.update(products).set({ stock }).where(eq(products.id, productId));
     return json({ ok: true, priceSyncedToAllConjuntos: target.category === "Conjuntos" });
   },
+  async getSettings() {
+    const [s] = await db.select().from(storeSettings).where(eq(storeSettings.id, 1));
+    return json({ instagramHandle: s?.instagramHandle ?? "@2kdostrampos7", shippingNote: s?.shippingNote ?? "Frete calculado no checkout por CEP.", freeShippingThresholdCents: s?.freeShippingThresholdCents ?? null });
+  },
+  async updateSettings(req, body) {
+    if (!isOwner(req)) return bad("Só o dono pode alterar as configurações.", 403);
+    const input = z.object({ instagramHandle: z.string().max(60).optional(), shippingNote: z.string().max(300).optional(), freeShippingThresholdCents: z.number().int().min(0).max(100000000).nullable().optional() }).parse(body);
+    await db.insert(storeSettings).values({ id: 1, ...input }).onConflictDoUpdate({ target: storeSettings.id, set: input });
+    return json({ ok: true });
+  },
   async getOrderStatus(_req, body) {
     const { code: c } = z.object({ code: z.string() }).parse(body);
     const [o] = await db.select().from(orders).where(eq(orders.code, c));
     if (!o) return bad("Pedido não encontrado.", 404);
-    // Erro técnico só para o dono: o cliente não vê paymentDetail.
-    return json({ ...o, paymentDetail: null });
+    // Itens inclusos: a tela de confirmação e o "Acompanhar pedido"
+    // precisam listar as peças; o erro técnico segue só para o dono.
+    const items = await db.select().from(orderItems).where(eq(orderItems.orderId, o.id));
+    return json({ ...o, items, paymentDetail: null });
   },
   async createOrder(_req, body) {
     const input = createOrderSchema.parse(body);
@@ -258,6 +271,15 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
 // sem precisar de db:migrate no Build Command e sem tocar nos dados
 // existentes. Preço inicial R$ 264,90 (o do conjunto cinza/preto),
 // estoque 0 — o dono libera cada cor no painel.
+// Configurações da loja (Instagram, aviso de frete, frete grátis): tabela
+// criada na subida se não existir, com 1 linha padrão (id 1).
+try {
+  await db.run(sql`CREATE TABLE IF NOT EXISTS store_settings (id INTEGER PRIMARY KEY, instagram_handle TEXT NOT NULL DEFAULT '@2kdostrampos7', shipping_note TEXT NOT NULL DEFAULT 'Frete calculado no checkout por CEP.', free_shipping_threshold_cents INTEGER)`);
+  await db.insert(storeSettings).values({ id: 1 }).onConflictDoNothing();
+} catch (e) {
+  console.error("Falha ao garantir store_settings:", e);
+}
+
 const NEW_CONJUNTOS = [
   { slug: "conjunto-rosa", name: "Conjunto Syna World Rosa", category: "Conjuntos", description: "Conjunto Syna World rosa e branco, camiseta + bermuda com logo grafite.", priceCents: 26490, stock: 0, imageKey: "conjunto-rosa", sort: 9 },
   { slug: "conjunto-branco-azul", name: "Conjunto Syna World Branco/Azul", category: "Conjuntos", description: "Conjunto Syna World branco e azul, camiseta + bermuda com logo grafite.", priceCents: 26490, stock: 0, imageKey: "conjunto-branco-azul", sort: 10 },
