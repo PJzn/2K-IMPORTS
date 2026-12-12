@@ -358,7 +358,7 @@ function ConjuntosVariants({ products, onAdd }: { products: Product[]; onAdd: (i
   const slides = [
     { label: "Foto do produto", src: variant.flat, zoom: false },
     { label: "Vestindo", src: variant.model, zoom: false },
-    { label: "Detalhe", src: variant.model, zoom: true },
+    { label: "Detalhe do logo", src: variant.model, zoom: true },
   ];
 
   const goTo = (i: number) => {
@@ -406,10 +406,19 @@ function ConjuntosVariants({ products, onAdd }: { products: Product[]; onAdd: (i
           aria-label={`Fotos do conjunto ${variant.label} — deslize para o lado`}
         >
           {slides.map((s, i) => (
-            <figure key={s.label} className="relative min-w-full snap-center">
+            <figure key={s.label} className="relative min-w-full snap-center bg-gradient-to-b from-[#0d1220] to-black">
               <img
-                src={s.src} alt={`${s.label} — conjunto Syna World ${variant.label}`} loading={i === 0 ? "eager" : "lazy"}
-                className={`aspect-[4/5] w-full object-cover sm:aspect-[16/10] ${s.zoom ? "scale-[1.8] object-[50%_20%]" : ""}`}
+                src={s.src} alt={`${s.label} — conjunto Syna World ${variant.label}`}
+                // 1ª foto (chapada, original do dono): máxima resolução
+                // disponível e carregamento imediato, sem preguiça.
+                loading={i === 0 ? "eager" : "lazy"}
+                {...(i === 0 ? { fetchPriority: "high" as const } : {})}
+                decoding={i === 0 ? "sync" : "async"}
+                // Foto inteira, sem corte: object-contain mostra o corpo
+                // todo do modelo (antes o object-cover + aspect 4/5 e
+                // 16/10 cortava a perna). Só o slide "Detalhe" é um
+                // close proposital no logo, no peito da peça.
+                className={`h-[540px] w-full sm:h-[600px] ${s.zoom ? "object-cover object-[50%_18%] scale-[1.6]" : "object-contain"}`}
               />
               <figcaption className="absolute bottom-3 left-3 rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-bold uppercase tracking-widest text-white">
                 {s.label}
@@ -450,6 +459,7 @@ function ConjuntosVariants({ products, onAdd }: { products: Product[]; onAdd: (i
           {product ? (
             <>
               <p className="mt-3 text-xl font-black text-white">{formatPrice(product.priceCents)}</p>
+              <p className="mt-1 text-xs font-semibold text-sky-300">Preço único dos conjuntos: ao alterar o preço de um conjunto no painel, todos os conjuntos passam a custar o mesmo valor.</p>
               <p className="text-sm text-[var(--dim)]">{product.name}{product.stock <= 0 ? " · Esgotado" : ` · ${product.stock} em estoque`}</p>
               <div className="mt-3 flex gap-1.5" aria-label="Tamanho">
                 {SIZES.map((s) => (
@@ -1591,6 +1601,8 @@ function OwnerPanel({ products, onBack }: { products: Product[]; onBack: () => v
         Defina preço e estoque de cada peça. Enquanto o preço estiver R$ 0.000,00 ou o estoque zerado,
         a peça fica com a etiqueta vermelha de <strong className="text-red-400">Esgotado</strong> e ninguém consegue comprar.
         O pagamento cai na sua conta do Mercado Pago pelo checkout próprio da 2K Imports.
+        <strong className="text-sky-300"> Conjuntos têm preço único:</strong> ao salvar o preço de um conjunto,
+        todos os conjuntos passam a custar o mesmo valor — o estoque continua separado por peça.
       </p>
       {notice && <p role="status" className="mt-4 rounded-xl bg-sky-400/10 p-3 text-sm font-semibold text-sky-300">{notice}</p>}
       <div className="mt-6 space-y-3">
