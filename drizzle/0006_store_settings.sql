@@ -5,7 +5,7 @@
 -- sem conferir.
 CREATE TABLE IF NOT EXISTS store_settings (
   id INTEGER PRIMARY KEY,
-  instagram_handle TEXT NOT NULL DEFAULT '@2kdostrampos7',
+  instagram_handle TEXT NOT NULL DEFAULT '@2kimports_reserva',
   shipping_note TEXT NOT NULL DEFAULT 'Frete calculado no checkout por CEP.',
   free_shipping_threshold_cents INTEGER
 );
