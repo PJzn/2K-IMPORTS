@@ -134,7 +134,7 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
   },
   async getSettings() {
     const [s] = await db.select().from(storeSettings).where(eq(storeSettings.id, 1));
-    return json({ instagramHandle: s?.instagramHandle ?? "@2kdostrampos7", shippingNote: s?.shippingNote ?? "Frete calculado no checkout por CEP.", freeShippingThresholdCents: s?.freeShippingThresholdCents ?? null });
+    return json({ instagramHandle: s?.instagramHandle ?? "@2kimports_reserva", shippingNote: s?.shippingNote ?? "Frete calculado no checkout por CEP.", freeShippingThresholdCents: s?.freeShippingThresholdCents ?? null });
   },
   async updateSettings(req, body) {
     if (!isOwner(req)) return bad("Só o dono pode alterar as configurações.", 403);
@@ -274,8 +274,11 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
 // Configurações da loja (Instagram, aviso de frete, frete grátis): tabela
 // criada na subida se não existir, com 1 linha padrão (id 1).
 try {
-  await db.run(sql`CREATE TABLE IF NOT EXISTS store_settings (id INTEGER PRIMARY KEY, instagram_handle TEXT NOT NULL DEFAULT '@2kdostrampos7', shipping_note TEXT NOT NULL DEFAULT 'Frete calculado no checkout por CEP.', free_shipping_threshold_cents INTEGER)`);
+  await db.run(sql`CREATE TABLE IF NOT EXISTS store_settings (id INTEGER PRIMARY KEY, instagram_handle TEXT NOT NULL DEFAULT '@2kimports_reserva', shipping_note TEXT NOT NULL DEFAULT 'Frete calculado no checkout por CEP.', free_shipping_threshold_cents INTEGER)`);
   await db.insert(storeSettings).values({ id: 1 }).onConflictDoNothing();
+  // Migração do handle antigo para o novo (só se ainda estiver o antigo,
+  // para não sobrescrever um handle que o dono troque depois no painel).
+  await db.run(sql`UPDATE store_settings SET instagram_handle = '@2kimports_reserva' WHERE id = 1 AND instagram_handle = '@2kdostrampos7'`);
 } catch (e) {
   console.error("Falha ao garantir store_settings:", e);
 }
