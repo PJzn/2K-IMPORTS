@@ -7,11 +7,13 @@
 // - getStore do Render devolve só { products } (sem isOwner). O painel
 //   do dono é liberado por token: quem tem o ADMIN_TOKEN guardado no
 //   navegador (localStorage "imports-admin-token") vê o botão Painel.
-// - getOrderStatus do Render devolve o pedido cru (sem { order }, sem
-//   items, com createdAt/paymentExpiresAt em milissegundos). Aqui ele
-//   vira { order: {...} } com datas em ISO e items: [] (o backend não
-//   devolve os itens nessa rota; a tela de confirmação só não lista
-//   as peças, o resto — QR Code, contagem, status — funciona).
+// - getOrderStatus do Render devolve o pedido cru (sem { order }, com
+//   createdAt/paymentExpiresAt em milissegundos). Aqui ele vira
+//   { order: {...} } com datas em ISO e os itens repassados como vieram
+//   (raw.items), para a tela de confirmação listar as peças.
+// - getSettings/updateSettings falam com /api/getSettings e
+//   /api/updateSettings (token do dono). Se o backend ainda não tiver
+//   essas rotas, o painel mostra aviso e segue só com preço/estoque.
 // - listOrders do Render devolve pedidos crus; aqui ganham addressLine,
 //   emailNotified/whatsappNotified (booleanos) e datas em ISO.
 const API_URL = (import.meta as any).env?.VITE_API_URL || "";
@@ -49,6 +51,12 @@ export type Order = {
   whatsappNoticeDetail?: string | null;
   emailNoticeDetail?: string | null;
   items: OrderItem[];
+};
+
+export type StoreSettings = {
+  instagramHandle: string;
+  shippingNote: string;
+  freeShippingAboveCents: number | null;
 };
 
 export type CreateOrderArgs = {
@@ -141,8 +149,22 @@ export const api = {
     const raw: any = await call("getOrderStatus", { code });
     // O backend REST devolve o pedido direto (sem { order } e sem items).
     if (!raw || !raw.code) return { order: null };
-    return { order: toOrder(raw, []) };
+    return { order: toOrder(raw, raw.items) };
   },
+  getSettings: async (): Promise<StoreSettings> => {
+    const data = await call<{ settings?: Partial<StoreSettings> }>("getSettings", {}, adminToken());
+    const s = data.settings ?? {};
+    return {
+      instagramHandle: typeof s.instagramHandle === "string" ? s.instagramHandle : "",
+      shippingNote: typeof s.shippingNote === "string" ? s.shippingNote : "",
+      freeShippingAboveCents:
+        typeof s.freeShippingAboveCents === "number" && s.freeShippingAboveCents > 0
+          ? s.freeShippingAboveCents
+          : null,
+    };
+  },
+  updateSettings: (settings: StoreSettings) =>
+    call<{ ok: boolean }>("updateSettings", { settings }, adminToken()),
   createOrder: (args: CreateOrderArgs) =>
     call<{ code: string; totalCents?: number; paymentStatus: string }>("createOrder", args),
   recordPaymentResult: (args: any) => call("recordPaymentResult", args),
