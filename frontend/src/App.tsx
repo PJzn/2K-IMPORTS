@@ -1,0 +1,1492 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+ArrowLeft, BadgeCheck, Clock, CreditCard, Landmark, Loader2, Lock, Mail, MessageCircle, Minus, Plus,
+QrCode, ShieldCheck, ShoppingBag, Trash2, Truck, X,
+} from "lucide-react";
+import { api, type Product } from "./api";
+import conjuntoImg from "./assets/conjunto.webp";
+import blusaImg from "./assets/blusa.webp";
+import calcaImg from "./assets/calca.webp";
+import casacoImg from "./assets/casaco.webp";
+
+const MP_PUBLIC_KEY =
+  (import.meta as any).env?.VITE_MERCADOPAGO_PUBLIC_KEY ||
+  "APP_USR-8825be01-2978-4a91-91cf-f0b8970914de"; // chave pública: pode ir ao frontend
+const IMAGES: Record<string, string> = {
+  conjunto: conjuntoImg, blusa: blusaImg, calca: calcaImg, casaco: casacoImg,
+};
+const CATEGORIES = ["Tudo", "Conjuntos", "Blusas", "Calças", "Casacos"] as const;
+const SIZES = ["P", "M", "G", "GG"] as const;
+type Size = (typeof SIZES)[number];
+type CartItem = { productId: number; size: Size; qty: number };
+type View = "loja" | "checkout" | "confirmacao" | "painel";
+type PayMethod = "pix" | "credit" | "debit";
+
+function formatPrice(cents: number): string {
+  if (cents <= 0) return "R$ 0.000,00";
+  return (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+const onlyDigits = (v: string) => v.replace(/\D/g, "");
+function maskCpf(v: string) {
+  const d = onlyDigits(v).slice(0, 11);
+  return d.replace(/(\d{3})(\d)/, "$1.$2").replace(/(\d{3})(\d)/, "$1.$2").replace(/(\d{3})(\d{1,2})$/, "$1-$2");
+}
+function maskCard(v: string) {
+  return onlyDigits(v).slice(0, 19).replace(/(\d{4})(?=\d)/g, "$1 ");
+}
+function maskCep(v: string) {
+  const d = onlyDigits(v).slice(0, 8);
+  return d.length > 5 ? `${d.slice(0, 5)}-${d.slice(5)}` : d;
+}
+/** Validade do cartão MM/AA: digitou o mês (2 números), a barra entra sozinha. */
+function maskExpiry(v: string, deleting: boolean) {
+  const d = onlyDigits(v).slice(0, 4);
+  if (d.length > 2) return `${d.slice(0, 2)}/${d.slice(2)}`;
+  if (d.length === 2 && !deleting) return `${d}/`;
+  return d;
+}
+
+/** 16 linhas brancas inclinadas atrás dos produtos, aparecendo e sumindo ao rolar. */
+function SlantedLines() {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let raf = 0;
+    const onScroll = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const el = ref.current;
+        if (!el) return;
+        const y = window.scrollY;
+        el.style.opacity = String(0.25 + 0.55 * Math.abs(Math.sin(y / 420)));
+        el.style.transform = `translateY(${-(y % 240) / 3}px)`;
+      });
+    };
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => { window.removeEventListener("scroll", onScroll); cancelAnimationFrame(raf); };
+  }, []);
+  return (
+    <div ref={ref} aria-hidden className="pointer-events-none fixed inset-0 z-0 overflow-hidden transition-opacity duration-300" style={{ opacity: 0.4 }}>
+      {Array.from({ length: 16 }).map((_, i) => (
+        <span
+          key={i}
+          className="absolute top-[-30%] h-[160%] w-[2px] rotate-[24deg] bg-gradient-to-b from-transparent via-white/50 to-transparent"
+          style={{ left: `${(i * 100) / 15}%` }}
+        />
+      ))}
+    </div>
+  );
+}
+
+export function App() {
+  const queryClient = useQueryClient();
+  const store = useQuery({ queryKey: ["store"], queryFn: () => api.getStore() });
+  // Pedido em andamento sobrevive a recarregar/remontar a página: se a tela
+  // recarregar no meio do pagamento, volta direto para a confirmação com o
+  // QR Code aberto, em vez de cair na loja e parecer que a aba fechou.
+  const [orderCode, setOrderCode] = useState<string | null>(() => {
+    try {
+      const raw = localStorage.getItem("imports-active-order");
+      if (!raw) return null;
+      const saved = JSON.parse(raw) as { code?: string; savedAt?: number };
+      if (saved.code && saved.savedAt && Date.now() - saved.savedAt < 30 * 60 * 1000) return saved.code;
+    } catch { /* sem restauração */ }
+    return null;
+  });
+  const [view, setView] = useState<View>(() => (orderCode ? "confirmacao" : "loja"));
+  const [category, setCategory] = useState<(typeof CATEGORIES)[number]>("Tudo");
+  const [cart, setCart] = useState<CartItem[]>(() => {
+    try { return JSON.parse(localStorage.getItem("imports-cart") ?? "[]") as CartItem[]; } catch { return []; }
+  });
+  const [cartOpen, setCartOpen] = useState(false);
+
+  useEffect(() => { localStorage.setItem("imports-cart", JSON.stringify(cart)); }, [cart]);
+
+  const products = useMemo(() => store.data?.products ?? [], [store.data]);
+  const byId = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+  const cartLines = cart
+    .map((item) => ({ item, product: byId.get(item.productId) }))
+    .filter((l): l is { item: CartItem; product: Product } => Boolean(l.product));
+  const cartCount = cart.reduce((sum, i) => sum + i.qty, 0);
+  const cartTotal = cartLines.reduce((sum, l) => sum + l.product.priceCents * l.item.qty, 0);
+  const visible = category === "Tudo" ? products : products.filter((p) => p.category === category);
+
+  const addToCart = (productId: number, size: Size) => {
+    setCart((prev) => {
+      const found = prev.find((i) => i.productId === productId && i.size === size);
+      if (found) return prev.map((i) => (i === found ? { ...i, qty: Math.min(i.qty + 1, 20) } : i));
+      return [...prev, { productId, size, qty: 1 }];
+    });
+    setCartOpen(true);
+  };
+  const setQty = (productId: number, size: Size, qty: number) => {
+    setCart((prev) => qty <= 0
+      ? prev.filter((i) => !(i.productId === productId && i.size === size))
+      : prev.map((i) => (i.productId === productId && i.size === size ? { ...i, qty } : i)));
+  };
+
+  return (
+    <div className="relative min-h-screen text-[var(--text)]">
+      <SlantedLines />
+      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#05070d]/85 pt-safe backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3">
+          <button type="button" onClick={() => setView("loja")} aria-label="2K Imports, voltar para a loja" className="text-left">
+            <span className="font-display whitespace-nowrap text-xl italic tracking-tight text-white sm:text-2xl">
+              2K IMPORTS<span className="text-sky-400">.</span>
+            </span>
+            <span className="block whitespace-nowrap text-[11px] font-semibold uppercase tracking-[0.22em] text-[var(--dim)]">
+              Syna World · Streetwear
+            </span>
+          </button>
+          <nav className="flex items-center gap-2">
+            {store.data?.isOwner ? (
+              <button type="button" onClick={() => setView("painel")} className="rounded-full border border-white/20 px-2.5 py-2 text-[13px] font-semibold text-white sm:px-3 sm:text-sm">
+                Painel
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  const t = window.prompt("Token do painel do dono (o ADMIN_TOKEN que você colocou no Render):");
+                  if (t) {
+                    try { localStorage.setItem("imports-admin-token", t); } catch { /* segue sem persistir */ }
+                    void queryClient.invalidateQueries({ queryKey: ["store"] });
+                  }
+                }}
+                className="rounded-full border border-white/20 px-2.5 py-2 text-[13px] font-semibold text-white sm:px-3 sm:text-sm"
+              >
+                Sou o dono
+              </button>
+            )}
+            <button type="button" onClick={() => setView("checkout")} className="hidden rounded-full border border-white/20 px-3 py-2 text-sm font-semibold text-white sm:block">
+              Checkout
+            </button>
+            <button
+              type="button" onClick={() => setCartOpen(true)} aria-label={`Abrir sacola, ${cartCount} itens`}
+              className="relative flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-3 py-2 text-[13px] font-bold text-white sm:gap-2 sm:px-4 sm:text-sm"
+            >
+              <ShoppingBag size={18} /> Sacola
+              {cartCount > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-red-600 px-1 text-[11px] font-black">
+                  {cartCount}
+                </span>
+              )}
+            </button>
+          </nav>
+        </div>
+      </header>
+
+      <main className="relative z-10 mx-auto max-w-6xl px-4 pb-24">
+        {view === "loja" && (
+          <>
+            <section className="py-10 sm:py-14">
+              <p className="text-xs font-black uppercase tracking-[0.35em] text-sky-400">Nova coleção · Syna World</p>
+              <h1 className="font-display mt-3 max-w-3xl text-4xl italic leading-[1.02] text-white sm:text-6xl">
+                STREETWEAR<br />PESADO<span className="text-sky-400">.</span> <span className="text-[var(--dim)]">SEM FRESCURA.</span>
+              </h1>
+              <p className="mt-4 max-w-xl text-base text-[var(--dim)]">
+                Conjuntos, blusas, calças e casacos Syna World. Pague no checkout da própria 2K Imports,
+                com Pix, cartão de crédito ou débito — sem sair da loja.
+              </p>
+              <div className="mt-6 flex flex-wrap gap-2 text-sm font-semibold">
+                <span className="flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3 py-2"><QrCode size={16} className="text-sky-400" /> Pix na hora</span>
+                <span className="flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3 py-2"><CreditCard size={16} className="text-sky-400" /> Crédito e débito</span>
+                <span className="flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3 py-2"><Truck size={16} className="text-sky-400" /> Entrega no seu endereço</span>
+              </div>
+            </section>
+
+            <div className="flex flex-wrap gap-2" role="tablist" aria-label="Categorias">
+              {CATEGORIES.map((c) => (
+                <button
+                  key={c} type="button" role="tab" aria-selected={category === c}
+                  onClick={() => setCategory(c)}
+                  className={`rounded-full px-4 py-2 text-sm font-bold uppercase tracking-wide ${category === c ? "bg-white text-black" : "border border-white/20 text-white"}`}
+                >
+                  {c}
+                </button>
+              ))}
+            </div>
+
+            {store.isPending && <p className="flex items-center gap-2 py-16 text-[var(--dim)]"><Loader2 className="animate-spin" size={18} /> Carregando a loja…</p>}
+            {store.error && <p className="py-16 text-red-400">Não foi possível carregar a loja. Recarregue a página.</p>}
+
+            <section className="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4" aria-label="Produtos">
+              {visible.map((product) => (
+                <ProductCard key={product.id} product={product} onAdd={addToCart} />
+              ))}
+            </section>
+
+            <footer className="mt-16 border-t border-white/10 pt-6 text-sm text-[var(--dim)]">
+              <p className="font-display italic text-white">2K IMPORTS<span className="text-sky-400">.</span></p>
+              <p className="mt-2 flex items-center gap-2"><ShieldCheck size={16} className="text-sky-400" /> Pagamento processado pelo Mercado Pago, dentro do checkout da 2K Imports.</p>
+            </footer>
+          </>
+        )}
+
+        {view === "checkout" && (
+          <Checkout
+            lines={cartLines} totalCents={cartTotal}
+            onBack={() => setView("loja")}
+            onDone={(code) => {
+              setOrderCode(code);
+              try { localStorage.setItem("imports-active-order", JSON.stringify({ code, savedAt: Date.now() })); } catch { /* segue sem persistir */ }
+              setCart([]); setView("confirmacao");
+              void queryClient.invalidateQueries({ queryKey: ["store"] });
+            }}
+          />
+        )}
+        {view === "confirmacao" && orderCode && (
+          <Confirmation
+            code={orderCode}
+            onBack={() => {
+              try { localStorage.removeItem("imports-active-order"); } catch { /* ok */ }
+              setOrderCode(null); setView("loja");
+            }}
+          />
+        )}
+        {view === "painel" && store.data?.isOwner && (
+          <OwnerPanel products={products} onBack={() => setView("loja")} />
+        )}
+      </main>
+
+      {cartOpen && (
+        <div className="fixed inset-0 z-40 bg-black/70" role="dialog" aria-label="Sacola">
+          <div className="absolute bottom-0 left-0 right-0 max-h-[88vh] overflow-y-auto rounded-t-3xl border-t border-white/15 bg-[#0a0f1c] p-5 pb-safe sm:left-auto sm:top-0 sm:h-full sm:max-h-none sm:w-[420px] sm:rounded-none sm:border-l">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-xl italic text-white">SUA SACOLA</h2>
+              <button type="button" onClick={() => setCartOpen(false)} aria-label="Fechar sacola" className="rounded-full border border-white/20 p-2 text-white"><X size={18} /></button>
+            </div>
+            {cartLines.length === 0 ? (
+              <p className="py-10 text-[var(--dim)]">Sua sacola está vazia. As peças estão esgotadas por enquanto — volte em breve.</p>
+            ) : (
+              <>
+                <ul className="mt-4 space-y-4">
+                  {cartLines.map(({ item, product }) => (
+                    <li key={`${item.productId}-${item.size}`} className="flex gap-3">
+                      <img src={IMAGES[product.imageKey]} alt={product.name} className="h-20 w-16 rounded-xl object-cover" />
+                      <div className="flex-1">
+                        <p className="font-bold text-white">{product.name}</p>
+                        <p className="text-sm text-[var(--dim)]">Tamanho {item.size} · {formatPrice(product.priceCents)}</p>
+                        <div className="mt-2 flex items-center gap-2">
+                          <button type="button" aria-label="Diminuir quantidade" onClick={() => setQty(item.productId, item.size, item.qty - 1)} className="rounded-full border border-white/20 p-1.5 text-white"><Minus size={14} /></button>
+                          <span className="min-w-6 text-center font-bold">{item.qty}</span>
+                          <button type="button" aria-label="Aumentar quantidade" onClick={() => setQty(item.productId, item.size, item.qty + 1)} className="rounded-full border border-white/20 p-1.5 text-white"><Plus size={14} /></button>
+                          <button type="button" aria-label={`Remover ${product.name}`} onClick={() => setQty(item.productId, item.size, 0)} className="ml-auto p-1.5 text-red-400"><Trash2 size={16} /></button>
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+                <div className="mt-6 flex items-center justify-between border-t border-white/10 pt-4 text-lg font-black text-white">
+                  <span>Total</span><span>{formatPrice(cartTotal)}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => { setCartOpen(false); setView("checkout"); }}
+                  className="mt-4 w-full rounded-2xl bg-[var(--accent)] py-4 text-base font-black uppercase tracking-wide text-white"
+                >
+                  Finalizar compra
+                </button>
+                <p className="mt-3 flex items-center justify-center gap-2 text-xs text-[var(--dim)]">
+                  <Lock size={13} /> Checkout próprio da 2K Imports · Pix, crédito e débito
+                </p>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ProductCard({ product, onAdd }: { product: Product; onAdd: (id: number, size: Size) => void }) {
+  const [size, setSize] = useState<Size>("M");
+  const soldOut = product.stock <= 0;
+  const grayscale = product.slug.endsWith("cinza-preto") || product.slug.endsWith("preta-branca") || product.slug.endsWith("preto-cinza");
+  return (
+    <article className="overflow-hidden rounded-3xl border border-white/10 bg-[#0d1220]/90">
+      <div className="relative">
+        <img
+          src={IMAGES[product.imageKey]} alt={product.name} loading="lazy"
+          className={`aspect-[4/5] w-full object-cover ${soldOut ? "opacity-80" : ""} ${grayscale ? "saturate-[0.35]" : ""}`}
+        />
+        {soldOut && (
+          <span className="absolute left-3 top-3 -rotate-3 rounded-md bg-red-600 px-3 py-1 text-xs font-black uppercase tracking-widest text-white shadow-lg shadow-red-900/50">
+            Esgotado
+          </span>
+        )}
+        <span className="absolute bottom-3 left-3 rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-bold uppercase tracking-widest text-white">
+          {product.category}
+        </span>
+      </div>
+      <div className="p-4">
+        <h3 className="font-bold leading-snug text-white">{product.name}</h3>
+        <p className="mt-1 line-clamp-2 text-sm text-[var(--dim)]">{product.description}</p>
+        <p className="mt-3 text-xl font-black text-white">{formatPrice(product.priceCents)}</p>
+        <div className="mt-3 flex gap-1.5" aria-label={`Tamanho de ${product.name}`}>
+          {SIZES.map((s) => (
+            <button
+              key={s} type="button" onClick={() => setSize(s)} aria-pressed={size === s}
+              aria-label={`Tamanho ${s}`}
+              className={`flex-1 rounded-lg py-2 text-sm font-bold ${size === s ? "bg-white text-black" : "border border-white/20 text-white"}`}
+            >
+              {s}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button" disabled={soldOut}
+          onClick={() => onAdd(product.id, size)}
+          className={`mt-3 w-full rounded-xl py-3 text-sm font-black uppercase tracking-wide ${soldOut ? "cursor-not-allowed bg-red-600/15 text-red-400" : "bg-[var(--accent)] text-white"}`}
+        >
+          {soldOut ? "Esgotado" : "Adicionar à sacola"}
+        </button>
+      </div>
+    </article>
+  );
+}
+
+// ---------- Checkout próprio da 2K Imports (Mercado Pago por trás) ----------
+
+type MpSecureField = {
+  mount: (containerId: string) => MpSecureField;
+  unmount: () => void;
+  on: (event: string, fn: (data: Record<string, unknown>) => void) => MpSecureField;
+  update: (props: Record<string, unknown>) => void;
+};
+type MpInstance = {
+  fields: {
+    create: (type: string, opts: Record<string, unknown>) => MpSecureField;
+    createCardToken: (data: Record<string, string>) => Promise<{ id: string }>;
+  };
+};
+
+declare global {
+  interface Window {
+    MercadoPago?: new (key: string, opts?: { locale?: string }) => MpInstance;
+  }
+}
+
+let mpScriptPromise: Promise<void> | null = null;
+function loadMercadoPago(): Promise<void> {
+  if (window.MercadoPago) return Promise.resolve();
+  mpScriptPromise ??= new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://sdk.mercadopago.com/js/v2";
+    script.onload = () => resolve();
+    script.onerror = () => {
+      // Não cachear a falha: a próxima tentativa tenta carregar de novo.
+      mpScriptPromise = null;
+      script.remove();
+      reject(new Error("Não foi possível carregar o SDK do Mercado Pago (https://sdk.mercadopago.com/js/v2). Confira sua conexão e tente de novo."));
+    };
+    document.head.appendChild(script);
+  });
+  return mpScriptPromise;
+}
+
+/**
+ * O cliente nunca vê o erro técnico do Mercado Pago (message/cause/código):
+ * na tela vai só a mensagem amigável de pagamento não aprovado. O erro real
+ * continua gravado no pedido e visível para o dono no painel da loja, e
+ * também vai para o console do navegador para diagnóstico.
+ */
+const FRIENDLY_PAYMENT_ERROR =
+  "Pagamento não aprovado. Confira os dados do cartão e tente de novo, ou escolha outra forma de pagamento, como o Pix. Nenhum valor foi cobrado.";
+const FRIENDLY_CHECKOUT_ERROR =
+  "Não foi possível concluir o pagamento agora. Confira os dados e tente de novo, ou escolha outra forma de pagamento.";
+
+/** Só mensagens amigáveis de validação chegam à tela; o resto vira genérico. */
+function friendlyCheckoutError(error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  const friendlyPrefixes = [
+    "Confira", "Sua sacola", "Pagamento não aprovado", "Não foi possível concluir",
+    "Cartão não reconhecido", "Os campos seguros",
+  ];
+  if (friendlyPrefixes.some((prefix) => message.startsWith(prefix))) return message;
+  // Avisos do servidor que ajudam o cliente e não expõem nada técnico.
+  if (message.includes("está esgotado") || message.includes("sem preço definido") || message.includes("não existe mais")) {
+    return message;
+  }
+  return FRIENDLY_CHECKOUT_ERROR;
+}
+
+/**
+ * Erro exato do Mercado Pago, só para o console (diagnóstico). O MP.js
+ * rejeita createCardToken/getPaymentMethods com um objeto
+ * { message, cause: [{ code, description }] } — não é um Error.
+ */
+function describePaymentError(error: unknown, fallback: string): string {
+  if (typeof error === "string" && error.trim()) return error;
+  // Os campos seguros rejeitam com uma lista de erros de validação.
+  if (Array.isArray(error) && error.length > 0) {
+    return error.map((item) => describePaymentError(item, fallback)).join(" | ");
+  }
+  if (error && typeof error === "object") {
+    const record = error as Record<string, unknown>;
+    const parts: string[] = [];
+    if (typeof record.message === "string" && record.message.trim()) parts.push(record.message.trim());
+    else if (error instanceof Error && error.message.trim()) parts.push(error.message.trim());
+    const causes = Array.isArray(record.cause) ? record.cause : record.cause ? [record.cause] : [];
+    for (const cause of causes) {
+      if (cause && typeof cause === "object") {
+        const c = cause as Record<string, unknown>;
+        const code = c.code !== undefined ? String(c.code) : "";
+        const description = typeof c.description === "string" ? c.description : "";
+        if (code || description) parts.push(`cause ${code}${code && description ? ": " : ""}${description}`.trim());
+      } else if (cause) {
+        parts.push(`cause: ${String(cause)}`);
+      }
+    }
+    if (typeof record.error === "string" && record.error.trim() && !parts.includes(record.error.trim())) {
+      parts.push(record.error.trim());
+    }
+    if (record.status !== undefined && record.status !== null) parts.push(`status ${String(record.status)}`);
+    if (parts.length > 0) return parts.join(" | ");
+    try {
+      const raw = JSON.stringify(error);
+      if (raw && raw !== "{}") return raw;
+    } catch { /* cai no fallback */ }
+  }
+  return fallback;
+}
+
+/**
+ * Por que campos seguros: dentro do app da Muse a página da loja não roda
+ * num endereço https:// comum, e o createCardToken de campos comuns do
+ * MercadoPago.js recusa tokenizar fora de HTTPS ("SSL certificate is
+ * required to operate"). Nos campos seguros (Secure Fields), número,
+ * validade e CVV são digitados em iframes hospedados pelo Mercado Pago em
+ * HTTPS — o dado do cartão nem passa pela página da loja — e a tokenização
+ * não depende do endereço da página. Se os campos seguros não carregarem
+ * (rede/webview), o checkout cai para campos comuns tokenizando direto na
+ * API HTTPS do Mercado Pago com a chave pública: o dado vai do navegador
+ * do cliente para o Mercado Pago, nunca para o servidor da loja.
+ */
+type CardMethodInfo = {
+  id: string;
+  issuerId?: string;
+  paymentTypeId?: string;
+  settings?: { card_number?: unknown; security_code?: unknown }[];
+};
+
+async function fetchCardMethod(bin: string): Promise<CardMethodInfo> {
+  const url = `https://api.mercadopago.com/v1/payment_methods/search?public_key=${MP_PUBLIC_KEY}&locale=pt-BR&marketplace=NONE&status=active&bins=${encodeURIComponent(bin)}&processing_mode=aggregator`;
+  let data: { results?: Record<string, unknown>[] } | null = null;
+  try {
+    const response = await fetch(url);
+    data = (await response.json().catch(() => null)) as { results?: Record<string, unknown>[] } | null;
+    if (!response.ok) {
+      console.error("Mercado Pago recusou a identificação do cartão:", describePaymentError(data, `HTTP ${response.status}`));
+      throw new Error(FRIENDLY_PAYMENT_ERROR);
+    }
+  } catch (e) {
+    if (e instanceof Error && e.message === FRIENDLY_PAYMENT_ERROR) throw e;
+    console.error("Busca do método de pagamento falhou:", describePaymentError(e, "sem detalhe retornado pelo Mercado Pago."));
+    throw new Error(FRIENDLY_PAYMENT_ERROR);
+  }
+  const found = data?.results?.[0];
+  if (!found || typeof found.id !== "string") {
+    throw new Error("Cartão não reconhecido. Confira o número do cartão e tente de novo.");
+  }
+  const issuer = found.issuer as { id?: number } | undefined;
+  return {
+    id: found.id,
+    issuerId: issuer?.id !== undefined ? String(issuer.id) : undefined,
+    paymentTypeId: typeof found.payment_type_id === "string" ? found.payment_type_id : undefined,
+    settings: Array.isArray(found.settings) ? (found.settings as CardMethodInfo["settings"]) : undefined,
+  };
+}
+
+/** Tokenização reserva (campos comuns): direto na API HTTPS do Mercado Pago. */
+async function tokenizeCardDirect(data: {
+  cardNumber: string; cardholderName: string; expirationMonth: string;
+  expirationYear: string; securityCode: string; cpf: string;
+}): Promise<string> {
+  let body: { id?: string } | null = null;
+  let tokenId = "";
+  try {
+    const response = await fetch(
+      `https://api.mercadopago.com/v1/card_tokens?public_key=${MP_PUBLIC_KEY}&locale=pt-BR`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          card_number: data.cardNumber,
+          expiration_month: Number(data.expirationMonth),
+          expiration_year: Number(data.expirationYear),
+          security_code: data.securityCode,
+          cardholder: {
+            name: data.cardholderName,
+            identification: { type: "CPF", number: data.cpf },
+          },
+        }),
+      },
+    );
+    body = (await response.json().catch(() => null)) as { id?: string } | null;
+    if (!response.ok || !body?.id) {
+      console.error("Mercado Pago recusou a tokenização do cartão:", describePaymentError(body, `HTTP ${response.status}`));
+      throw new Error(FRIENDLY_PAYMENT_ERROR);
+    }
+    tokenId = body.id;
+  } catch (e) {
+    if (e instanceof Error && e.message === FRIENDLY_PAYMENT_ERROR) throw e;
+    console.error("Tokenização direta do cartão falhou:", describePaymentError(e, "sem detalhe retornado pelo Mercado Pago."));
+    throw new Error(FRIENDLY_PAYMENT_ERROR);
+  }
+  return tokenId;
+}
+
+const UF_NAMES: Record<string, string> = {
+  AC: "Acre", AL: "Alagoas", AP: "Amapá", AM: "Amazonas", BA: "Bahia",
+  CE: "Ceará", DF: "Distrito Federal", ES: "Espírito Santo", GO: "Goiás",
+  MA: "Maranhão", MT: "Mato Grosso", MS: "Mato Grosso do Sul", MG: "Minas Gerais",
+  PA: "Pará", PB: "Paraíba", PR: "Paraná", PE: "Pernambuco", PI: "Piauí",
+  RJ: "Rio de Janeiro", RN: "Rio Grande do Norte", RS: "Rio Grande do Sul",
+  RO: "Rondônia", RR: "Roraima", SC: "Santa Catarina", SP: "São Paulo",
+  SE: "Sergipe", TO: "Tocantins",
+};
+
+const inputCls = "w-full rounded-xl border border-white/15 bg-white/5 px-3.5 py-3 text-base text-white placeholder:text-[var(--dim)] outline-none focus:border-sky-400";
+const labelCls = "mb-1.5 block text-sm font-bold text-white";
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return <div><span className={labelCls}>{label}</span>{children}</div>;
+}
+
+function Checkout({ lines, totalCents, onBack, onDone }: {
+  lines: { item: CartItem; product: Product }[];
+  totalCents: number;
+  onBack: () => void;
+  onDone: (code: string) => void;
+}) {
+  const [method, setMethod] = useState<PayMethod>("pix");
+  const [form, setForm] = useState({
+    name: "", email: "", phone: "", cpf: "",
+    cep: "", street: "", number: "", complement: "", district: "", city: "", state: "",
+    cardNumber: "", cardName: "", cardExpiry: "", cardCvv: "", installments: 1,
+  });
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [stateName, setStateName] = useState("");
+  const [cepStatus, setCepStatus] = useState<"idle" | "loading" | "found" | "notfound" | "error">("idle");
+  const cepAbort = useRef<AbortController | null>(null);
+  const cepFetched = useRef("");
+  const numberRef = useRef<HTMLInputElement>(null);
+  const set = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
+    setForm((f) => ({ ...f, [key]: key === "installments" ? Number(e.target.value) : e.target.value }));
+
+  // Cartão: campos seguros do Mercado Pago (iframes HTTPS dele). Se não
+  // carregarem dentro do app, cai para campos comuns + tokenização direta
+  // na API HTTPS do Mercado Pago — nunca pelo servidor da loja.
+  const [cardMode, setCardMode] = useState<"loading" | "secure" | "plain">("loading");
+  const [focusedField, setFocusedField] = useState("");
+  const mpRef = useRef<MpInstance | null>(null);
+  const secureFieldsRef = useRef<Record<string, MpSecureField>>({});
+  const secureReadyRef = useRef<Set<string>>(new Set());
+  const cardInfoRef = useRef<CardMethodInfo | null>(null);
+  const cardInfoErrorRef = useRef("");
+  const lastBinRef = useRef("");
+  const methodRef = useRef(method);
+  methodRef.current = method;
+
+  useEffect(() => {
+    if (method === "pix" || cardMode === "plain") return;
+    if (secureFieldsRef.current.cardNumber) return;
+    let cancelled = false;
+    const fallbackToPlain = (reason: unknown) => {
+      console.error("Campos seguros do Mercado Pago não carregaram; usando campos comuns:", reason);
+      for (const field of Object.values(secureFieldsRef.current)) {
+        try { field.unmount(); } catch { /* já desmontado */ }
+      }
+      secureFieldsRef.current = {};
+      if (!cancelled) setCardMode("plain");
+    };
+    const timeout = window.setTimeout(() => {
+      if (secureReadyRef.current.size < 3) fallbackToPlain(new Error("tempo esgotado aguardando os campos seguros"));
+    }, 8000);
+    void (async () => {
+      try {
+        await loadMercadoPago();
+        if (cancelled) return;
+        if (!window.MercadoPago) throw new Error("SDK do Mercado Pago carregou, mas window.MercadoPago não está disponível.");
+        const mp = mpRef.current ?? new window.MercadoPago(MP_PUBLIC_KEY, { locale: "pt-BR" });
+        mpRef.current = mp;
+        const style = {
+          fontSize: "16px",
+          fontFamily: "Archivo, Arial, sans-serif",
+          color: "#ffffff",
+          placeholderColor: "#9aa3b2",
+        };
+        const defs: { type: string; container: string; placeholder: string; srLabel: string }[] = [
+          { type: "cardNumber", container: "mp-secure-card-number", placeholder: "0000 0000 0000 0000", srLabel: "Número do cartão" },
+          { type: "expirationDate", container: "mp-secure-expiration-date", placeholder: "MM/AA", srLabel: "Validade do cartão" },
+          { type: "securityCode", container: "mp-secure-security-code", placeholder: "123", srLabel: "Código de segurança do cartão" },
+        ];
+        for (const def of defs) {
+          const field = mp.fields.create(def.type, { placeholder: def.placeholder, style, srLabel: def.srLabel });
+          field.on("ready", () => {
+            secureReadyRef.current.add(def.type);
+            if (secureReadyRef.current.size >= 3) {
+              window.clearTimeout(timeout);
+              setCardMode("secure");
+            }
+          });
+          field.on("error", (data) => {
+            if (secureReadyRef.current.size < 3) fallbackToPlain(data);
+            else console.error(`Erro no campo seguro ${def.type}:`, data);
+          });
+          field.on("focus", () => setFocusedField(def.type));
+          field.on("blur", () => setFocusedField(""));
+          if (def.type === "cardNumber") {
+            field.on("binChange", (data) => {
+              const bin = typeof data.bin === "string" ? data.bin.replace(/\D/g, "").slice(0, 8) : "";
+              if (bin.length < 6) { cardInfoRef.current = null; lastBinRef.current = ""; return; }
+              if (bin === lastBinRef.current) return;
+              lastBinRef.current = bin;
+              void fetchCardMethod(bin)
+                .then((info) => {
+                  cardInfoRef.current = info;
+                  cardInfoErrorRef.current = "";
+                  const settings = info.settings?.[0];
+                  if (settings?.card_number) secureFieldsRef.current.cardNumber?.update({ settings: settings.card_number });
+                  if (settings?.security_code) secureFieldsRef.current.securityCode?.update({ settings: settings.security_code });
+                  // A aba acompanha o tipo real do cartão digitado.
+                  if (info.paymentTypeId === "debit_card" && methodRef.current === "credit") setMethod("debit");
+                  if (info.paymentTypeId === "credit_card" && methodRef.current === "debit") setMethod("credit");
+                })
+                .catch((e: unknown) => {
+                  cardInfoRef.current = null;
+                  cardInfoErrorRef.current = e instanceof Error ? e.message : FRIENDLY_PAYMENT_ERROR;
+                  console.error("Identificação do cartão pelo BIN falhou:", describePaymentError(e, "sem detalhe retornado pelo Mercado Pago."));
+                });
+            });
+          }
+          field.mount(def.container);
+          secureFieldsRef.current[def.type] = field;
+        }
+      } catch (e) {
+        if (!cancelled) fallbackToPlain(e);
+      }
+    })();
+    return () => { cancelled = true; window.clearTimeout(timeout); };
+  }, [method, cardMode]);
+
+  // Desmonta os campos seguros ao sair do checkout.
+  useEffect(() => () => {
+    for (const field of Object.values(secureFieldsRef.current)) {
+      try { field.unmount(); } catch { /* já desmontado */ }
+    }
+    secureFieldsRef.current = {};
+  }, []);
+
+  /**
+   * CEP completo (8 dígitos) busca o endereço no ViaCEP e preenche rua,
+   * bairro, cidade, UF e estado. Os campos continuam editáveis: o
+   * preenchimento só acontece na busca, nunca trava nem sobrescreve depois.
+   * CEP genérico de cidade vem sem rua/bairro — aí esses campos ficam
+   * como estão para o cliente completar na mão.
+   */
+  async function lookupCep(rawCep: string) {
+    const digits = onlyDigits(rawCep);
+    if (digits.length !== 8 || cepFetched.current === digits) return;
+    cepFetched.current = digits;
+    cepAbort.current?.abort();
+    const controller = new AbortController();
+    cepAbort.current = controller;
+    setCepStatus("loading");
+    try {
+      const response = await fetch(`https://viacep.com.br/ws/${digits}/json/`, { signal: controller.signal });
+      if (!response.ok) throw new Error(`ViaCEP respondeu HTTP ${response.status}`);
+      const data = (await response.json()) as {
+        erro?: boolean | string; logradouro?: string; bairro?: string;
+        localidade?: string; uf?: string; estado?: string;
+      };
+      if (data.erro) { setCepStatus("notfound"); return; }
+      setForm((f) => ({
+        ...f,
+        street: data.logradouro?.trim() ? data.logradouro.trim() : f.street,
+        district: data.bairro?.trim() ? data.bairro.trim() : f.district,
+        city: data.localidade?.trim() ? data.localidade.trim() : f.city,
+        state: data.uf?.trim() ? data.uf.trim().toUpperCase() : f.state,
+      }));
+      if (data.estado?.trim()) setStateName(data.estado.trim());
+      else if (data.uf?.trim()) setStateName(UF_NAMES[data.uf.trim().toUpperCase()] ?? "");
+      setCepStatus("found");
+      // Endereço pronto: o próximo passo do cliente é o número da casa.
+      if (data.logradouro?.trim()) numberRef.current?.focus();
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
+      console.error("Busca de CEP falhou:", e);
+      cepFetched.current = "";
+      setCepStatus("error");
+    }
+  }
+
+  function onCepChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const masked = maskCep(e.target.value);
+    setForm((f) => ({ ...f, cep: masked }));
+    if (onlyDigits(masked).length === 8) void lookupCep(masked);
+    else { cepFetched.current = ""; setCepStatus("idle"); }
+  }
+
+  const createOrder = useMutation({
+    mutationFn: (args: Parameters<typeof api.createOrder>[0]) => api.createOrder(args),
+    onError: (e) => { console.error("createOrder falhou:", e); setError(friendlyCheckoutError(e)); setSubmitting(false); },
+    onSuccess: (data) => onDone(data.code),
+  });
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setError("");
+    if (lines.length === 0) { setError("Sua sacola está vazia — as peças estão esgotadas por enquanto."); return; }
+    if (onlyDigits(form.cpf).length !== 11) { setError("Confira o CPF: são 11 números."); return; }
+    setSubmitting(true);
+    try {
+      let payment: { method: PayMethod; cardToken?: string; paymentMethodId?: string; issuerId?: string; installments: number } =
+        { method, installments: 1 };
+      if (method !== "pix") {
+        let info: CardMethodInfo;
+        let cardToken: string;
+        if (cardMode === "plain") {
+          // Reserva: campos comuns, tokenização direto na API HTTPS do
+          // Mercado Pago (o dado não passa pelo servidor da loja).
+          const digits = onlyDigits(form.cardNumber);
+          const [mm = "", yy = ""] = form.cardExpiry.split("/").map((part) => part.trim());
+          if (digits.length < 13 || !mm || !yy || form.cardCvv.length < 3) {
+            throw new Error("Confira número, validade e código de segurança do cartão.");
+          }
+          if (Number(mm) < 1 || Number(mm) > 12 || yy.length !== 2) {
+            throw new Error("Confira a validade do cartão no formato MM/AA (mês/ano).");
+          }
+          info = await fetchCardMethod(digits.slice(0, 8));
+          cardToken = await tokenizeCardDirect({
+            cardNumber: digits,
+            cardholderName: form.cardName || form.name,
+            expirationMonth: mm.padStart(2, "0"),
+            expirationYear: `20${yy}`,
+            securityCode: form.cardCvv,
+            cpf: onlyDigits(form.cpf),
+          });
+        } else {
+          // Campos seguros: número, validade e CVV vivem nos iframes HTTPS
+          // do Mercado Pago; aqui só vão nome do titular e CPF.
+          if (cardMode !== "secure" || !mpRef.current) {
+            throw new Error("Os campos seguros do cartão ainda estão carregando. Aguarde um instante e tente de novo.");
+          }
+          if (!cardInfoRef.current) {
+            throw new Error(cardInfoErrorRef.current || "Confira o número do cartão e tente de novo.");
+          }
+          info = cardInfoRef.current;
+          let token: { id: string };
+          try {
+            token = await mpRef.current.fields.createCardToken({
+              cardholderName: form.cardName || form.name,
+              identificationType: "CPF",
+              identificationNumber: onlyDigits(form.cpf),
+            });
+          } catch (e) {
+            console.error("Mercado Pago fields.createCardToken falhou:", describePaymentError(e, "sem detalhe retornado pelo Mercado Pago."));
+            throw new Error(FRIENDLY_PAYMENT_ERROR);
+          }
+          if (!token?.id) {
+            console.error("Mercado Pago fields.createCardToken sem id:", describePaymentError(token, "resposta vazia do Mercado Pago."));
+            throw new Error(FRIENDLY_PAYMENT_ERROR);
+          }
+          cardToken = token.id;
+        }
+        const finalMethod: PayMethod = info.paymentTypeId === "debit_card" ? "debit"
+          : info.paymentTypeId === "credit_card" ? "credit" : method;
+        payment = {
+          method: finalMethod,
+          cardToken,
+          paymentMethodId: info.id,
+          issuerId: info.issuerId,
+          installments: finalMethod === "credit" ? form.installments : 1,
+        };
+      }
+      createOrder.mutate({
+        items: lines.map(({ item }) => ({ productId: item.productId, size: item.size, qty: item.qty })),
+        customer: { name: form.name, email: form.email, phone: form.phone, cpf: form.cpf },
+        address: {
+          cep: form.cep, street: form.street, number: form.number,
+          complement: form.complement || undefined, district: form.district,
+          city: form.city, state: form.state.toUpperCase(),
+        },
+        payment,
+      });
+    } catch (e) {
+      console.error("Checkout falhou:", e);
+      setError(friendlyCheckoutError(e));
+      setSubmitting(false);
+    }
+  }
+
+  const methods: { id: PayMethod; label: string; hint: string; icon: React.ReactNode }[] = [
+    { id: "pix", label: "Pix", hint: "QR Code na hora, 5 minutos para pagar", icon: <QrCode size={20} /> },
+    { id: "credit", label: "Crédito", hint: "Parcele em até 12x no cartão", icon: <CreditCard size={20} /> },
+    { id: "debit", label: "Débito", hint: "Débito direto na conta", icon: <Landmark size={20} /> },
+  ];
+
+  return (
+    <section className="py-8">
+      <button type="button" onClick={onBack} className="flex items-center gap-2 text-sm font-bold text-[var(--dim)]">
+        <ArrowLeft size={16} /> Voltar para a loja
+      </button>
+      <h2 className="font-display mt-4 text-3xl italic text-white sm:text-4xl">
+        CHECKOUT <span className="text-sky-400">2K IMPORTS</span>
+      </h2>
+      <p className="mt-2 flex items-center gap-2 text-sm text-[var(--dim)]">
+        <Lock size={14} className="text-sky-400" />
+        Você paga aqui, sem sair da loja. O Mercado Pago processa o pagamento por trás.
+      </p>
+
+      <form onSubmit={submit} className="mt-8 grid gap-8 lg:grid-cols-[1fr_380px]">
+        <div className="space-y-8">
+          <fieldset className="rounded-3xl border border-white/10 bg-[#0d1220]/90 p-5">
+            <legend className="font-display px-2 text-base italic text-white">1 · SEUS DADOS</legend>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Nome completo"><input aria-label="Nome completo" required autoComplete="name" className={inputCls} value={form.name} onChange={set("name")} placeholder="Seu nome" /></Field>
+              <div>
+                <Field label="E-mail"><input aria-label="E-mail" required type="email" autoComplete="email" className={inputCls} value={form.email} onChange={set("email")} placeholder="voce@email.com" /></Field>
+                <p className="mt-1.5 flex items-center gap-1.5 text-xs font-semibold text-[var(--dim)]">
+                  <Mail size={13} className="text-blue-400" /> É para esse e-mail que mandamos a confirmação do pedido.
+                </p>
+              </div>
+              <div>
+                <Field label="WhatsApp / telefone"><input aria-label="WhatsApp ou telefone" required autoComplete="tel" inputMode="tel" className={inputCls} value={form.phone} onChange={set("phone")} placeholder="(21) 99999-9999" /></Field>
+                <p className="mt-1.5 flex items-center gap-1.5 text-xs font-semibold text-[var(--dim)]">
+                  <MessageCircle size={13} className="text-emerald-400" /> Usamos esse número só para contato sobre a entrega, se precisar.
+                </p>
+              </div>
+              <Field label="CPF"><input aria-label="CPF" required inputMode="numeric" className={inputCls} value={form.cpf} onChange={(e) => setForm((f) => ({ ...f, cpf: maskCpf(e.target.value) }))} placeholder="000.000.000-00" /></Field>
+            </div>
+          </fieldset>
+
+          <fieldset className="rounded-3xl border border-white/10 bg-[#0d1220]/90 p-5">
+            <legend className="font-display px-2 text-base italic text-white">2 · ENDEREÇO DE ENTREGA</legend>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <Field label="CEP">
+                  <input aria-label="CEP" required inputMode="numeric" autoComplete="postal-code" className={inputCls}
+                    value={form.cep} onChange={onCepChange} onBlur={() => void lookupCep(form.cep)} placeholder="00000-000" />
+                </Field>
+                {cepStatus === "loading" && (
+                  <p role="status" className="mt-1.5 flex items-center gap-1.5 text-xs font-semibold text-sky-300">
+                    <Loader2 size={13} className="animate-spin" /> Buscando endereço pelo CEP…
+                  </p>
+                )}
+                {cepStatus === "found" && (
+                  <p role="status" className="mt-1.5 text-xs font-semibold text-emerald-300">
+                    Endereço preenchido pelo CEP — confira e ajuste o que precisar.
+                  </p>
+                )}
+                {cepStatus === "notfound" && (
+                  <p role="status" className="mt-1.5 text-xs font-semibold text-amber-300">
+                    CEP não encontrado. Confira os números ou preencha o endereço na mão.
+                  </p>
+                )}
+                {cepStatus === "error" && (
+                  <p role="status" className="mt-1.5 text-xs font-semibold text-amber-300">
+                    Não foi possível buscar o CEP agora. Preencha o endereço na mão.
+                  </p>
+                )}
+              </div>
+              <Field label="Rua / avenida"><input aria-label="Rua ou avenida" required autoComplete="street-address" className={inputCls} value={form.street} onChange={set("street")} placeholder="Nome da rua" /></Field>
+              <Field label="Número"><input ref={numberRef} aria-label="Número" required className={inputCls} value={form.number} onChange={set("number")} placeholder="123" /></Field>
+              <Field label="Complemento (opcional)"><input aria-label="Complemento" className={inputCls} value={form.complement} onChange={set("complement")} placeholder="Casa, apto, bloco…" /></Field>
+              <Field label="Bairro"><input aria-label="Bairro" required className={inputCls} value={form.district} onChange={set("district")} placeholder="Seu bairro" /></Field>
+              <Field label="Cidade"><input aria-label="Cidade" required autoComplete="address-level2" className={inputCls} value={form.city} onChange={set("city")} placeholder="Cidade" /></Field>
+              <div className="grid grid-cols-[84px_1fr] gap-3">
+                <Field label="UF">
+                  <input aria-label="UF" required maxLength={2} autoComplete="address-level1" className={`${inputCls} uppercase`}
+                    value={form.state} placeholder="RJ"
+                    onChange={(e) => {
+                      const uf = e.target.value.toUpperCase().replace(/[^A-Z]/g, "");
+                      setForm((f) => ({ ...f, state: uf }));
+                      setStateName(UF_NAMES[uf] ?? "");
+                    }} />
+                </Field>
+                <Field label="Estado">
+                  <input aria-label="Estado" className={inputCls} value={stateName}
+                    onChange={(e) => setStateName(e.target.value)} placeholder="Rio de Janeiro" />
+                </Field>
+              </div>
+            </div>
+          </fieldset>
+
+          <fieldset className="rounded-3xl border border-white/10 bg-[#0d1220]/90 p-5">
+            <legend className="font-display px-2 text-base italic text-white">3 · PAGAMENTO</legend>
+            <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Forma de pagamento">
+              {methods.map((m) => (
+                <button
+                  key={m.id} type="button" role="radio" aria-checked={method === m.id}
+                  onClick={() => setMethod(m.id)}
+                  className={`rounded-2xl border p-3 text-left ${method === m.id ? "border-sky-400 bg-sky-400/10 text-white" : "border-white/15 text-[var(--dim)]"}`}
+                >
+                  <span className={method === m.id ? "text-sky-400" : ""}>{m.icon}</span>
+                  <span className="mt-1 block font-black">{m.label}</span>
+                  <span className="mt-0.5 hidden text-xs sm:block">{m.hint}</span>
+                </button>
+              ))}
+            </div>
+
+            {method === "pix" && (
+              <p className="mt-4 rounded-2xl bg-white/5 p-4 text-sm text-[var(--dim)]">
+                Ao confirmar, o QR Code Pix abre aqui mesmo, na cara da 2K Imports, e fica aberto na tela.
+                A <strong className="text-white">contagem regressiva de 5 minutos</strong> só começa quando o
+                QR Code e o código copia e cola aparecerem na tela — antes disso não conta nada.
+                Se o tempo acabar sem pagamento, o pedido é cancelado e o produto volta ao estoque.
+                Se desistir, dá para cancelar a compra na própria tela do Pix.
+                Pagou, a confirmação aparece na tela e vai para o seu e-mail.
+              </p>
+            )}
+            {/* Campos do cartão ficam montados (ocultos no Pix) para os
+                iframes seguros do Mercado Pago não perderem o digitado. */}
+            <div className={method === "pix" ? "hidden" : "mt-4 grid gap-4 sm:grid-cols-2"} aria-hidden={method === "pix"}>
+              {cardMode === "plain" ? (
+                <Field label="Número do cartão">
+                  <input aria-label="Número do cartão" required={method !== "pix"} inputMode="numeric" autoComplete="cc-number" className={inputCls}
+                    value={form.cardNumber} onChange={(e) => setForm((f) => ({ ...f, cardNumber: maskCard(e.target.value) }))}
+                    placeholder="0000 0000 0000 0000" />
+                </Field>
+              ) : (
+                <Field label="Número do cartão">
+                  <div id="mp-secure-card-number" aria-label="Número do cartão"
+                    className={`h-[50px] w-full overflow-hidden rounded-xl border bg-white/5 px-3.5 ${focusedField === "cardNumber" ? "border-sky-400" : "border-white/15"}`} />
+                </Field>
+              )}
+              <Field label="Nome impresso no cartão">
+                <input aria-label="Nome impresso no cartão" required={method !== "pix"} autoComplete="cc-name" className={inputCls} value={form.cardName} onChange={set("cardName")} placeholder="COMO ESTÁ NO CARTÃO" />
+              </Field>
+              {cardMode === "plain" ? (
+                <Field label="Validade (MM/AA)">
+                  <input aria-label="Validade do cartão" required={method !== "pix"} inputMode="numeric" autoComplete="cc-exp" maxLength={5} className={inputCls}
+                    value={form.cardExpiry}
+                    onChange={(e) => setForm((f) => ({
+                      ...f,
+                      cardExpiry: maskExpiry(e.target.value, e.target.value.length < f.cardExpiry.length),
+                    }))}
+                    placeholder="MM/AA" />
+                </Field>
+              ) : (
+                <Field label="Validade (MM/AA)">
+                  <div id="mp-secure-expiration-date" aria-label="Validade do cartão"
+                    className={`h-[50px] w-full overflow-hidden rounded-xl border bg-white/5 px-3.5 ${focusedField === "expirationDate" ? "border-sky-400" : "border-white/15"}`} />
+                </Field>
+              )}
+              {cardMode === "plain" ? (
+                <Field label="Código de segurança (CVV)">
+                  <input aria-label="Código de segurança do cartão" required={method !== "pix"} inputMode="numeric" autoComplete="cc-csc" maxLength={4} className={inputCls} value={form.cardCvv} onChange={set("cardCvv")} placeholder="123" />
+                </Field>
+              ) : (
+                <Field label="Código de segurança (CVV)">
+                  <div id="mp-secure-security-code" aria-label="Código de segurança do cartão"
+                    className={`h-[50px] w-full overflow-hidden rounded-xl border bg-white/5 px-3.5 ${focusedField === "securityCode" ? "border-sky-400" : "border-white/15"}`} />
+                </Field>
+              )}
+              {method === "credit" && (
+                <Field label="Parcelas">
+                  <select aria-label="Parcelas" className={`${inputCls} [&>option]:bg-[#0d1220]`} value={form.installments} onChange={set("installments")}>
+                    {Array.from({ length: 12 }).map((_, i) => (
+                      <option key={i + 1} value={i + 1}>
+                        {i + 1}x de {totalCents > 0 ? formatPrice(Math.round(totalCents / (i + 1))) : "R$ 0.000,00"}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+              {cardMode === "loading" && (
+                <p role="status" className="flex items-center gap-2 text-xs font-semibold text-sky-300 sm:col-span-2">
+                  <Loader2 size={13} className="animate-spin" /> Carregando os campos seguros do Mercado Pago…
+                </p>
+              )}
+              <p className="flex items-start gap-2 text-xs text-[var(--dim)] sm:col-span-2">
+                <ShieldCheck size={15} className="mt-0.5 shrink-0 text-sky-400" />
+                {cardMode === "plain"
+                  ? "Os dados do cartão vão direto do seu navegador para o Mercado Pago, em conexão criptografada (HTTPS). A 2K Imports nunca vê nem guarda o número do seu cartão."
+                  : "Número, validade e CVV são digitados nos campos seguros do Mercado Pago, em conexão criptografada (HTTPS): o dado do cartão nem passa pela página da 2K Imports, que nunca vê nem guarda o seu cartão."}
+                {" "}O pagamento tem 5 minutos para ser aprovado; aprovado, a confirmação aparece na tela
+                e vai para o seu e-mail. Sem aprovação nesse prazo, o pedido é cancelado e o produto volta ao estoque.
+              </p>
+            </div>
+          </fieldset>
+        </div>
+
+        <aside className="h-fit rounded-3xl border border-white/10 bg-[#0d1220]/90 p-5 lg:sticky lg:top-24">
+          <h3 className="font-display text-base italic text-white">RESUMO DO PEDIDO</h3>
+          {lines.length === 0 ? (
+            <p className="mt-3 text-sm text-[var(--dim)]">
+              Sua sacola está vazia. Todas as peças estão <span className="font-bold text-red-400">esgotadas</span> por
+              enquanto, com preço R$ 0.000,00 — assim que voltarem ao estoque, o checkout libera a compra aqui mesmo.
+            </p>
+          ) : (
+            <ul className="mt-3 space-y-3">
+              {lines.map(({ item, product }) => (
+                <li key={`${item.productId}-${item.size}`} className="flex items-center gap-3 text-sm">
+                  <img src={IMAGES[product.imageKey]} alt={product.name} className="h-12 w-10 rounded-lg object-cover" />
+                  <span className="flex-1 text-white">{item.qty}x {product.name} <span className="text-[var(--dim)]">({item.size})</span></span>
+                  <span className="font-bold text-white">{formatPrice(product.priceCents * item.qty)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-4 text-lg font-black text-white">
+            <span>Total</span><span>{formatPrice(totalCents)}</span>
+          </div>
+          {error && <p role="alert" className="mt-3 whitespace-pre-wrap break-words rounded-xl bg-red-600/15 p-3 text-sm font-semibold text-red-300">{error}</p>}
+          <button
+            type="submit" disabled={submitting || lines.length === 0}
+            className="mt-4 flex w-full items-center justify-center gap-2 rounded-2xl bg-[var(--accent)] py-4 text-base font-black uppercase tracking-wide text-white disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {submitting ? <><Loader2 className="animate-spin" size={18} /> Processando…</> : method === "pix" ? "Gerar Pix e fechar pedido" : "Pagar agora"}
+          </button>
+          <p className="mt-3 text-center text-xs text-[var(--dim)]">
+            Pagamento processado pelo Mercado Pago · Pix, crédito e débito
+          </p>
+        </aside>
+      </form>
+    </section>
+  );
+}
+
+function formatCountdown(ms: number): string {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+function Countdown({ remainingMs }: { remainingMs: number }) {
+  const urgent = remainingMs <= 60_000;
+  return (
+    <div aria-live="off">
+      <p className={`font-display text-5xl italic tabular-nums ${urgent ? "text-red-400" : "text-white"}`}>
+        {formatCountdown(remainingMs)}
+      </p>
+      <div className="mx-auto mt-3 h-2 w-full max-w-xs overflow-hidden rounded-full bg-white/10" aria-hidden>
+        <div
+          className={`h-full rounded-full transition-[width] duration-500 ${urgent ? "bg-red-500" : "bg-sky-400"}`}
+          style={{ width: `${Math.min(100, Math.max(0, (remainingMs / (5 * 60 * 1000)) * 100))}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+const PAYMENT_WINDOW_MS = 5 * 60 * 1000;
+
+function Confirmation({ code, onBack }: { code: string; onBack: () => void }) {
+  const queryClient = useQueryClient();
+  const [copied, setCopied] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  // QR Code e copia e cola travados assim que aparecem pela primeira vez:
+  // nenhuma oscilação do polling (erro de rede, dado momentaneamente vazio)
+  // consegue tirar o QR Code da tela enquanto o pagamento aguarda.
+  const [pixLatch, setPixLatch] = useState<{ qr: string; copyPaste: string; totalCents: number } | null>(null);
+  // Pix: instante em que o QR Code e o copia e cola apareceram nesta tela.
+  // É daí que a contagem de 5 minutos corre — nunca da criação do pedido
+  // nem do tempo de geração do QR Code.
+  const [pixShownAt, setPixShownAt] = useState<number | null>(null);
+  const expireAttemptAt = useRef(0);
+  const query = useQuery({
+    queryKey: ["order", code],
+    queryFn: () => api.getOrderStatus(code),
+    refetchInterval: (q) => {
+      const order = q.state.data?.order;
+      const status = order?.paymentStatus;
+      if (status === "approved" || status === "rejected") return false;
+      // Cancelado por expiração ainda pode virar aprovado se o cliente
+      // pagou no limite do prazo: continua conferindo por mais 2 minutos.
+      if (status === "cancelled") {
+        const expires = order?.paymentExpiresAt ? new Date(order.paymentExpiresAt).getTime() : 0;
+        return Date.now() < expires + 2 * 60 * 1000 ? 4000 : false;
+      }
+      return 2000;
+    },
+  });
+  const order = query.data?.order;
+  const status = order?.paymentStatus ?? "processando";
+  const isPix = order?.paymentMethod === "pix" || pixLatch !== null;
+  // QR Code e copia e cola prontos para aparecer na tela (dado atual do
+  // polling ou o que já foi travado na primeira exibição).
+  const pixQr = order?.pixQrBase64 ?? pixLatch?.qr;
+  const pixCopyPaste = order?.pixCopyPaste ?? pixLatch?.copyPaste;
+  const pixReady = Boolean(isPix && pixQr && pixCopyPaste);
+  const waiting = status !== "approved" && status !== "rejected" && status !== "cancelled";
+
+  useEffect(() => {
+    if (order?.paymentMethod === "pix" && order.pixQrBase64 && order.pixCopyPaste && !pixLatch) {
+      setPixLatch({ qr: order.pixQrBase64, copyPaste: order.pixCopyPaste, totalCents: order.totalCents });
+    }
+  }, [order, pixLatch]);
+
+  // Primeira exibição do QR Code + copia e cola: marca o início da
+  // contagem (guardado para recarregar a página não reiniciar o prazo).
+  useEffect(() => {
+    if (!pixReady || pixShownAt !== null) return;
+    let start = Date.now();
+    try {
+      const key = `imports-pix-shown-${code}`;
+      const stored = Number(localStorage.getItem(key));
+      if (Number.isFinite(stored) && stored > 0) start = stored;
+      else localStorage.setItem(key, String(start));
+    } catch { /* localStorage indisponível: contagem vale nesta tela */ }
+    setPixShownAt(start);
+    setNow(Date.now());
+  }, [pixReady, pixShownAt, code]);
+
+  const expiresAtMs = order?.paymentExpiresAt
+    ? new Date(order.paymentExpiresAt).getTime()
+    : order && !isPix
+      ? new Date(order.createdAt).getTime() + PAYMENT_WINDOW_MS
+      : null;
+  // Pix antes do QR Code aparecer: contagem parada nos 5:00, sem fechar.
+  // Pix com QR na tela: 5 minutos completos a partir da exibição.
+  // Cartão: prazo gravado na criação do pedido.
+  const remainingMs = isPix
+    ? pixShownAt === null
+      ? PAYMENT_WINDOW_MS
+      : Math.max(0, pixShownAt + PAYMENT_WINDOW_MS - now)
+    : expiresAtMs === null
+      ? PAYMENT_WINDOW_MS
+      : Math.max(0, expiresAtMs - now);
+  const locallyExpired = waiting && isPix && pixShownAt !== null && remainingMs <= 0;
+  const expired = locallyExpired || order?.status === "cancelado_expirado" || (status === "cancelled" && (order?.paymentDetail ?? "").includes("5 minutos"));
+
+  // Relógio da contagem regressiva (5 minutos para Pix, crédito e débito).
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [waiting]);
+
+  // Sem nenhum fechamento automático do QR Code: ele fica fixo na tela de
+  // confirmação enquanto aguarda, e só sai quando o pagamento aprova,
+  // recusa ou os 5 minutos acabam (a tela troca para o resultado).
+
+  // Tempo esgotado sem aprovação: cancela o pedido e devolve o estoque.
+  // (O agente também monitora o Mercado Pago e faz o mesmo; esta chamada
+  // garante o fechamento mesmo se o monitoramento atrasar.)
+  const expire = useMutation({
+    mutationFn: () => api.expireOrder(code),
+    onSuccess: () => {
+      void query.refetch();
+      void queryClient.invalidateQueries({ queryKey: ["store"] });
+    },
+  });
+  useEffect(() => {
+    if (!waiting || !order || remainingMs > 0) return;
+    // Pix só expira depois que o QR Code apareceu e os 5 minutos dele
+    // acabaram; antes disso, nunca fecha nem cancela.
+    if (isPix && (!pixReady || pixShownAt === null)) return;
+    if (Date.now() - expireAttemptAt.current < 5000) return;
+    expireAttemptAt.current = Date.now();
+    expire.mutate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waiting, order, remainingMs, isPix, pixReady, pixShownAt]);
+
+  // Estoque da vitrine reflete aprovação/cancelamento sem recarregar.
+  useEffect(() => {
+    if (status === "approved" || status === "cancelled" || status === "rejected") {
+      void queryClient.invalidateQueries({ queryKey: ["store"] });
+    }
+  }, [status, queryClient]);
+
+  const copyPix = () => {
+    void navigator.clipboard?.writeText(pixCopyPaste ?? "");
+    setCopied(true);
+  };
+
+  // Cliente desistiu enquanto aguardava o Pix: cancela a compra, o produto
+  // volta ao estoque e o pagamento pendente é cancelado no Mercado Pago.
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
+  const [cancelError, setCancelError] = useState("");
+  const cancelOrder = useMutation({
+    mutationFn: () => api.cancelOrder(code),
+    onError: (e) => {
+      console.error("cancelOrder falhou:", e);
+      setCancelError("Não foi possível cancelar agora. Tente de novo em instantes.");
+    },
+    onSuccess: () => {
+      setConfirmingCancel(false);
+      void query.refetch();
+      void queryClient.invalidateQueries({ queryKey: ["store"] });
+    },
+  });
+  const cancelButton = (
+    <div className="mt-5">
+      {confirmingCancel ? (
+        <div className="rounded-2xl border border-red-500/30 bg-red-600/10 p-4">
+          <p className="text-sm font-semibold text-white">
+            Cancelar esta compra? O pedido é cancelado, nenhum valor é cobrado e o produto volta ao estoque.
+          </p>
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <button
+              type="button" disabled={cancelOrder.isPending}
+              onClick={() => { setCancelError(""); cancelOrder.mutate(); }}
+              className="flex items-center justify-center gap-2 rounded-xl bg-red-600 py-3 text-sm font-black uppercase tracking-wide text-white disabled:opacity-50"
+            >
+              {cancelOrder.isPending ? <><Loader2 className="animate-spin" size={16} /> Cancelando…</> : "Sim, cancelar"}
+            </button>
+            <button
+              type="button" disabled={cancelOrder.isPending}
+              onClick={() => setConfirmingCancel(false)}
+              className="rounded-xl border border-white/25 py-3 text-sm font-black uppercase tracking-wide text-white disabled:opacity-50"
+            >
+              Continuar pagando
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button" onClick={() => { setCancelError(""); setConfirmingCancel(true); }}
+          className="w-full rounded-2xl border border-red-500/40 py-3.5 font-black uppercase tracking-wide text-red-300"
+        >
+          Cancelar compra
+        </button>
+      )}
+      {cancelError && <p role="alert" className="mt-2 text-sm font-semibold text-red-300">{cancelError}</p>}
+    </div>
+  );
+
+  return (
+    <section className="mx-auto max-w-xl py-10 text-center">
+      {status === "approved" ? (
+        <>
+          <BadgeCheck size={56} className="mx-auto text-emerald-400" />
+          <h2 className="font-display mt-4 text-3xl italic text-white">PAGAMENTO APROVADO!</h2>
+          <p className="mt-2 text-[var(--dim)]">
+            Pedido <strong className="text-white">{code}</strong>
+            {order ? <> · {formatPrice(order.totalCents)}</> : null} confirmado
+            {isPix ? " no Pix" : order?.paymentMethod === "credit" ? " no cartão de crédito" : " no cartão de débito"}.
+            A 2K Imports já vai preparar seu envio.
+          </p>
+          <p className="mx-auto mt-4 flex w-fit items-center gap-2 rounded-full bg-blue-500/15 px-4 py-2 text-sm font-bold text-blue-300">
+            <Mail size={16} />
+            {order?.emailNotified
+              ? "E-mail de confirmação enviado para o seu e-mail."
+              : "E-mail de confirmação a caminho do seu e-mail."}
+          </p>
+        </>
+      ) : status === "rejected" ? (
+        <>
+          <X size={56} className="mx-auto text-red-400" />
+          <h2 className="font-display mt-4 text-3xl italic text-white">PAGAMENTO NÃO APROVADO</h2>
+          <p className="mt-2 text-[var(--dim)]">
+            Pedido <strong className="text-white">{code}</strong> — nenhum valor foi cobrado e o produto voltou ao estoque.
+            Confira os dados do cartão e tente de novo, ou pague no Pix.
+          </p>
+        </>
+      ) : status === "cancelled" || locallyExpired ? (
+        <>
+          <Clock size={56} className="mx-auto text-red-400" />
+          <h2 className="font-display mt-4 text-3xl italic text-white">
+            {order?.status === "cancelado_cliente" ? "COMPRA CANCELADA" : expired ? "TEMPO ESGOTADO" : "PEDIDO CANCELADO"}
+          </h2>
+          <p className="mt-2 text-[var(--dim)]">
+            {order?.status === "cancelado_cliente"
+              ? <>Você cancelou a compra do pedido <strong className="text-white">{code}</strong> — nenhum valor foi cobrado e o produto voltou ao estoque. Quando quiser, é só comprar de novo na loja.</>
+              : expired
+                ? <>Os 5 minutos acabaram sem a confirmação do pagamento. O pedido <strong className="text-white">{code}</strong> foi cancelado, nenhum valor foi cobrado e o produto voltou ao estoque.</>
+                : <>Pedido <strong className="text-white">{code}</strong> cancelado — nenhum valor foi cobrado e o produto voltou ao estoque.</>}
+          </p>
+          {order?.status !== "cancelado_cliente" && (
+            <p className="mt-2 text-sm text-[var(--dim)]">Se você pagou no limite do prazo, a confirmação ainda pode aparecer aqui e no seu e-mail.</p>
+          )}
+        </>
+      ) : (
+        <>
+          {pixReady && pixQr && pixCopyPaste ? (
+            // QR Code fixo na própria tela de confirmação — não é uma aba
+            // nem um modal, então nada consegue fechá-lo sozinho. Ele fica
+            // aqui, estável, até aprovar ou os 5 minutos acabarem.
+            <div className="rounded-3xl border border-white/15 bg-[#0a0f1c] p-6">
+              <h2 className="font-display text-3xl italic text-white">PAGUE COM <span className="text-sky-400">PIX</span></h2>
+              <p className="mt-2 text-[var(--dim)]">
+                Pedido <strong className="text-white">{code}</strong> · {formatPrice(order?.totalCents ?? pixLatch?.totalCents ?? 0)}
+              </p>
+              <div className="mt-5">
+                <p className="text-xs font-black uppercase tracking-[0.25em] text-[var(--dim)]">Tempo para pagar</p>
+                <div className="mt-1"><Countdown remainingMs={remainingMs} /></div>
+              </div>
+              <div className="mx-auto mt-5 w-fit max-w-full rounded-3xl bg-white p-4">
+                <img src={`data:image/png;base64,${pixQr}`} alt="QR Code Pix do pedido" className="h-56 w-56 max-w-full" />
+              </div>
+              <p className="mt-4 text-sm text-[var(--dim)]">Escaneie com o app do seu banco ou copie o código Pix.</p>
+              <p className="mt-3 break-all rounded-xl bg-white/5 p-3 text-left text-xs leading-relaxed text-[var(--dim)]">
+                {pixCopyPaste}
+              </p>
+              <button
+                type="button" onClick={copyPix}
+                className="mt-3 w-full rounded-2xl bg-[var(--accent)] py-3.5 font-black uppercase tracking-wide text-white"
+              >
+                {copied ? "Código copiado!" : "Copiar código Pix"}
+              </button>
+              <p className="mt-4 flex items-start justify-center gap-2 text-xs text-[var(--dim)]">
+                <Clock size={14} className="mt-0.5 shrink-0 text-sky-400" />
+                Este QR Code fica aberto aqui até o pagamento ser confirmado ou os 5 minutos acabarem.
+                Se o tempo acabar sem pagamento, o pedido é cancelado e o produto volta ao estoque.
+                Pagou, a confirmação aparece nesta tela e vai para o e-mail cadastrado.
+              </p>
+              {cancelButton}
+            </div>
+          ) : (
+            <>
+              <Loader2 size={48} className="mx-auto animate-spin text-sky-400" />
+              <h2 className="font-display mt-4 text-3xl italic text-white">
+                {isPix ? "GERANDO QR CODE PIX…" : "CONFIRMANDO PAGAMENTO…"}
+              </h2>
+              <p className="mt-2 text-[var(--dim)]">
+                Pedido <strong className="text-white">{code}</strong>
+                {order ? <> · {formatPrice(order.totalCents)}</> : null}
+                {isPix
+                  ? " — só um instante, o QR Code abre aqui assim que o Mercado Pago gerar."
+                  : " — só um instante, estamos confirmando com o Mercado Pago."}
+              </p>
+              {isPix ? (
+                // Sem contagem enquanto o QR Code não aparece: os 5 minutos
+                // só começam com o QR Code e o copia e cola na tela.
+                <>
+                  <p className="mx-auto mt-6 max-w-sm text-sm text-[var(--dim)]">
+                    A contagem regressiva de <strong className="text-white">5 minutos</strong> só começa quando o
+                    QR Code e o código copia e cola aparecerem aqui. Antes disso, nada conta e nada fecha.
+                  </p>
+                  <div className="mx-auto max-w-sm">{cancelButton}</div>
+                </>
+              ) : (
+                <div className="mt-6">
+                  <Countdown remainingMs={remainingMs} />
+                  <p className="mx-auto mt-3 max-w-sm text-sm text-[var(--dim)]">
+                    O pagamento tem 5 minutos para ser aprovado. Aprovado, a confirmação aparece aqui e vai para o seu e-mail; sem aprovação, o pedido é cancelado e o produto volta ao estoque.
+                  </p>
+                </div>
+              )}
+            </>
+          )}
+        </>
+      )}
+      {order && order.items.length > 0 && (
+        <ul className="mt-8 space-y-1 rounded-3xl border border-white/10 bg-[#0d1220]/90 p-5 text-left text-sm">
+          {order.items.map((i, idx) => (
+            <li key={idx} className="flex justify-between text-white">
+              <span>{i.qty}x {i.name} ({i.size})</span><span className="font-bold">{formatPrice(i.unitPriceCents * i.qty)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <button type="button" onClick={onBack} className="mt-8 rounded-full border border-white/20 px-6 py-3 font-bold text-white">
+        Voltar para a loja
+      </button>
+    </section>
+  );
+}
+
+function OwnerPanel({ products, onBack }: { products: Product[]; onBack: () => void }) {
+  const queryClient = useQueryClient();
+  const orders = useQuery({ queryKey: ["orders"], queryFn: () => api.listOrders() });
+  const [drafts, setDrafts] = useState<Record<number, { price: string; stock: string }>>({});
+  const [notice, setNotice] = useState("");
+  const save = useMutation({
+    mutationFn: (args: { productId: number; priceCents: number; stock: number }) => api.updateProduct(args),
+    onError: (e) => setNotice(e instanceof Error ? e.message : "Não foi possível salvar."),
+    onSuccess: () => { setNotice("Salvo! A vitrine já atualizou."); void queryClient.invalidateQueries({ queryKey: ["store"] }); },
+  });
+  return (
+    <section className="py-8">
+      <button type="button" onClick={onBack} className="flex items-center gap-2 text-sm font-bold text-[var(--dim)]">
+        <ArrowLeft size={16} /> Voltar para a loja
+      </button>
+      <h2 className="font-display mt-4 text-3xl italic text-white">PAINEL DA <span className="text-sky-400">LOJA</span></h2>
+      <p className="mt-2 max-w-2xl text-sm text-[var(--dim)]">
+        Defina preço e estoque de cada peça. Enquanto o preço estiver R$ 0.000,00 ou o estoque zerado,
+        a peça fica com a etiqueta vermelha de <strong className="text-red-400">Esgotado</strong> e ninguém consegue comprar.
+        O pagamento cai na sua conta do Mercado Pago pelo checkout próprio da 2K Imports.
+      </p>
+      {notice && <p role="status" className="mt-4 rounded-xl bg-sky-400/10 p-3 text-sm font-semibold text-sky-300">{notice}</p>}
+      <div className="mt-6 space-y-3">
+        {products.map((p) => {
+          const draft = drafts[p.id] ?? { price: p.priceCents ? (p.priceCents / 100).toFixed(2).replace(".", ",") : "", stock: String(p.stock) };
+          return (
+            <div key={p.id} className="flex flex-wrap items-center gap-3 rounded-3xl border border-white/10 bg-[#0d1220]/90 p-4">
+              <img src={IMAGES[p.imageKey]} alt={p.name} className="h-16 w-12 rounded-xl object-cover" />
+              <div className="min-w-44 flex-1">
+                <p className="font-bold text-white">{p.name}</p>
+                <p className="text-sm text-[var(--dim)]">{formatPrice(p.priceCents)} · estoque {p.stock}{p.stock <= 0 ? " · esgotado" : ""}</p>
+              </div>
+              <label className="text-sm font-bold text-white">
+                Preço (R$)
+                <input aria-label={`Preço de ${p.name}`} inputMode="decimal" placeholder="0.000,00" className={`${inputCls} mt-1 w-32`}
+                  value={draft.price} onChange={(e) => setDrafts((d) => ({ ...d, [p.id]: { ...draft, price: e.target.value } }))} />
+              </label>
+              <label className="text-sm font-bold text-white">
+                Estoque
+                <input aria-label={`Estoque de ${p.name}`} inputMode="numeric" className={`${inputCls} mt-1 w-24`}
+                  value={draft.stock} onChange={(e) => setDrafts((d) => ({ ...d, [p.id]: { ...draft, stock: e.target.value } }))} />
+              </label>
+              <button
+                type="button" disabled={save.isPending}
+                onClick={() => save.mutate({
+                  productId: p.id,
+                  priceCents: Math.round(Number(draft.price.replace(/\./g, "").replace(",", ".")) * 100) || 0,
+                  stock: Math.max(0, Math.floor(Number(draft.stock)) || 0),
+                })}
+                className="rounded-xl bg-[var(--accent)] px-5 py-3 text-sm font-black uppercase text-white disabled:opacity-40"
+              >
+                Salvar
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      <h3 className="font-display mt-12 text-2xl italic text-white">PEDIDOS</h3>
+      {orders.isPending && <p className="mt-3 text-[var(--dim)]">Carregando pedidos…</p>}
+      {orders.error && <p role="alert" className="mt-3 rounded-xl bg-red-600/15 p-3 text-sm font-semibold text-red-300">Não foi possível carregar os pedidos. Confira o token do dono (botão “Sou o dono” no topo) e tente de novo.</p>}
+      {orders.data?.orders.length === 0 && <p className="mt-3 text-[var(--dim)]">Nenhum pedido ainda.</p>}
+      <div className="mt-4 space-y-3">
+        {orders.data?.orders.map((o) => (
+          <article key={o.code} className="rounded-3xl border border-white/10 bg-[#0d1220]/90 p-4 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-black text-white">{o.code} · {formatPrice(o.totalCents)}</p>
+              <span className={`rounded-full px-3 py-1 text-xs font-black uppercase ${o.paymentStatus === "approved" ? "bg-emerald-500/20 text-emerald-300" : o.paymentStatus === "rejected" || o.paymentStatus === "cancelled" ? "bg-red-500/20 text-red-300" : "bg-sky-500/20 text-sky-300"}`}>
+                {o.paymentMethod === "pix" ? "Pix" : o.paymentMethod === "credit" ? "Crédito" : "Débito"} · {
+                  o.paymentStatus === "approved" ? "aprovado"
+                  : o.status === "cancelado_cliente" ? "cancelado pelo cliente"
+                  : o.status === "cancelado_expirado" ? "expirado em 5 min, cancelado"
+                  : o.paymentStatus === "rejected" ? "recusado"
+                  : o.paymentStatus === "cancelled" ? "cancelado"
+                  : o.paymentMethod === "pix" && !o.pixQrBase64 ? "gerando QR Code Pix"
+                  : "aguardando pagamento (5 min)"
+                }
+              </span>
+            </div>
+            <p className="mt-2 text-white">{o.items.map((i) => `${i.qty}x ${i.name} (${i.size})`).join(", ")}</p>
+            <p className="mt-1 text-[var(--dim)]">{o.customerName} · {o.customerPhone} · {o.customerEmail}</p>
+            {o.paymentDetail && (
+              <p role="alert" className="mt-2 whitespace-pre-wrap break-words rounded-xl bg-red-600/15 p-3 font-semibold text-red-200">
+                <span className="block text-xs font-black uppercase tracking-widest text-red-300">
+                  {o.status === "cancelado_cliente" ? "Cancelamento pelo cliente"
+                    : o.status === "cancelado_expirado" ? "Cancelamento por expiração"
+                    : "Erro do Mercado Pago (message / cause) — só você vê, o cliente vê mensagem amigável"}
+                </span>
+                {o.paymentDetail}
+              </p>
+            )}
+            {o.paymentStatus === "approved" && (
+              <p className="mt-1 flex items-center gap-1.5 font-semibold text-blue-300">
+                <Mail size={14} />
+                {o.emailNotified
+                  ? "E-mails de confirmação enviados ao cliente e a você."
+                  : o.emailNoticeDetail ?? "E-mails de confirmação a caminho (cliente e você)."}
+              </p>
+            )}
+            <p className="mt-1 flex items-center gap-1.5 text-[var(--dim)]"><Truck size={14} /> {o.addressLine}</p>
+            <p className="mt-1 text-xs text-[var(--dim)]">{new Date(o.createdAt).toLocaleString("pt-BR")}</p>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
