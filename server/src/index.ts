@@ -1,0 +1,260 @@
+// Servidor standalone da 2K Imports (Bun/Node).
+// Expõe as 10 ações do artefato original como endpoints REST
+// POST /api/<acao>, com os mesmos nomes e payloads.
+// Substitui: ctx.db -> Drizzle/Turso, ctx.viewer.isOwner -> ADMIN_TOKEN,
+// ctx.agent.spawnTask (Mercado Pago/Gmail) -> chamadas diretas ao
+// Mercado Pago (mercadopago.ts) e ao Resend (email.ts).
+// start: `bun run start` (ou `bun server/src/index.ts` em dev).
+import { asc, eq } from "drizzle-orm";
+import { z } from "zod";
+import { db } from "./db";
+import { orderItems, orders, products } from "./schema";
+import { cancelPayment, createPayment, getPayment } from "./mercadopago";
+import { confirmationEmailHtml, sendConfirmationEmail } from "./email";
+
+const PORT = Number(process.env.PORT || 3000);
+const PAYMENT_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutos
+const MP_TIMEOUT_MS = 30 * 60 * 1000; // folga de 30 min no Pix do MP
+
+const isOwner = (req: Request) =>
+  (req.headers.get("x-admin-token") || "") === (process.env.ADMIN_TOKEN || "") &&
+  !!process.env.ADMIN_TOKEN;
+
+const json = (data: unknown, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" } });
+const bad = (msg: string, status = 400) => json({ error: msg }, status);
+
+// Erro técnico do Mercado Pago: só vai para o console/painel do dono.
+// O cliente recebe apenas uma mensagem amigável.
+const friendlyError = (detail: string) =>
+  detail.includes("high_risk") || detail.includes("rejected")
+    ? "Pagamento não aprovado. Confira os dados do cartão ou tente outro método de pagamento."
+    : "Pagamento não aprovado. Tente novamente ou escolha outro método de pagamento.";
+
+const code = () => `IMP-${Math.random().toString(36).slice(2, 8).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+const names = (full: string) => {
+  const [firstName, ...rest] = full.trim().split(/\s+/);
+  return { firstName, lastName: rest.join(" ") || firstName };
+};
+
+const createOrderSchema = z.object({
+  items: z.array(z.object({ productId: z.number(), size: z.enum(["P", "M", "G", "GG"]), qty: z.number().int().min(1).max(20) })).min(1),
+  customer: z.object({ name: z.string(), email: z.string().email(), phone: z.string(), cpf: z.string() }),
+  address: z.object({ cep: z.string(), street: z.string(), number: z.string(), complement: z.string().optional(), district: z.string(), city: z.string(), state: z.string().length(2) }),
+  payment: z.object({ method: z.enum(["pix", "credit", "debit"]), cardToken: z.string().optional(), paymentMethodId: z.string().optional(), issuerId: z.string().optional(), installments: z.number().int().min(1).max(12).default(1) }),
+});
+
+async function returnStock(orderId: number) {
+  const items = await db.select().from(orderItems).where(eq(orderItems.orderId, orderId));
+  for (const it of items) {
+    const [p] = await db.select().from(products).where(eq(products.id, it.productId));
+    if (p) await db.update(products).set({ stock: p.stock + it.qty }).where(eq(products.id, it.productId));
+  }
+}
+
+async function notifyApproved(order: typeof orders.$inferSelect) {
+  const items = await db.select().from(orderItems).where(eq(orderItems.orderId, order.id));
+  const address = `${order.street}, ${order.number}${order.complement ? " - " + order.complement : ""}, ${order.district}, ${order.city}/${order.state}, CEP ${order.cep}`;
+  const html = confirmationEmailHtml({
+    code: order.code, paymentMethod: order.paymentMethod || "",
+    items: items.map((i) => ({ name: i.name, size: i.size, qty: i.qty, unitPriceCents: i.unitPriceCents })),
+    totalCents: order.totalCents, address,
+  });
+  const toClient = await sendConfirmationEmail({ to: order.customerEmail, subject: `Pedido ${order.code} aprovado — 2K Imports`, html });
+  const owner = process.env.OWNER_EMAIL;
+  const toOwner = owner ? await sendConfirmationEmail({ to: owner, subject: `Novo pedido aprovado ${order.code} — 2K Imports`, html }) : { sent: false, detail: "OWNER_EMAIL não configurado" };
+  const sent = toClient.sent && toOwner.sent;
+  await db.update(orders).set({ emailNotifiedAt: Date.now(), emailNoticeDetail: `cliente: ${toClient.detail}; dono: ${toOwner.detail}` }).where(eq(orders.id, order.id));
+  return sent;
+}
+
+async function pollPayment(orderId: number, mpId: number | string, expiresAt: number) {
+  // Polling a cada ~15s até aprovar ou expirar (5 min).
+  while (Date.now() < expiresAt) {
+    await new Promise((r) => setTimeout(r, 15000));
+    const [o] = await db.select().from(orders).where(eq(orders.id, orderId));
+    if (!o || o.paymentStatus === "approved" || o.paymentStatus === "cancelled" || o.paymentStatus === "rejected") return;
+    try {
+      const mp = await getPayment(mpId);
+      if (mp.status === "approved") {
+        await db.update(orders).set({ paymentStatus: "approved", status: "pago", paymentDetail: "accredited" }).where(eq(orders.id, orderId));
+        const [fresh] = await db.select().from(orders).where(eq(orders.id, orderId));
+        if (fresh) await notifyApproved(fresh);
+        return;
+      }
+      if (mp.status === "rejected" || mp.status === "cancelled") {
+        await db.update(orders).set({ paymentStatus: mp.status, status: "pagamento_recusado", paymentDetail: mp.status_detail || mp.status }).where(eq(orders.id, orderId));
+        await returnStock(orderId);
+        return;
+      }
+    } catch { /* tenta de novo no próximo ciclo */ }
+  }
+  const [o] = await db.select().from(orders).where(eq(orders.id, orderId));
+  if (o && o.paymentStatus !== "approved") {
+    try { if (o.mpPaymentId) await cancelPayment(o.mpPaymentId); } catch {}
+    await db.update(orders).set({ paymentStatus: "cancelled", status: "cancelado_expirado", paymentDetail: "Pagamento não confirmado em 5 minutos: pedido cancelado e produto devolvido ao estoque." }).where(eq(orders.id, orderId));
+    await returnStock(orderId);
+  }
+}
+
+const handlers: Record<string, (req: Request, body: any) => Promise<Response>> = {
+  async getStore() {
+    const list = await db.select().from(products).orderBy(asc(products.sort));
+    return json({ products: list.map((p) => ({ id: p.id, slug: p.slug, name: p.name, category: p.category, description: p.description, priceCents: p.priceCents, stock: p.stock, imageKey: p.imageKey })) });
+  },
+  async listOrders(req) {
+    if (!isOwner(req)) return bad("Só o dono da loja pode ver os pedidos.", 403);
+    const list = await db.select().from(orders).orderBy(asc(orders.createdAt));
+    const out = [];
+    for (const o of list) {
+      const items = await db.select().from(orderItems).where(eq(orderItems.orderId, o.id));
+      out.push({ ...o, items });
+    }
+    return json({ orders: out });
+  },
+  async updateProduct(req, body) {
+    if (!isOwner(req)) return bad("Só o dono pode alterar produtos.", 403);
+    const { productId, priceCents, stock } = z.object({ productId: z.number(), priceCents: z.number().int().min(0).max(100000000), stock: z.number().int().min(0).max(100000) }).parse(body);
+    await db.update(products).set({ priceCents, stock }).where(eq(products.id, productId));
+    return json({ ok: true });
+  },
+  async getOrderStatus(_req, body) {
+    const { code: c } = z.object({ code: z.string() }).parse(body);
+    const [o] = await db.select().from(orders).where(eq(orders.code, c));
+    if (!o) return bad("Pedido não encontrado.", 404);
+    // Erro técnico só para o dono: o cliente não vê paymentDetail.
+    return json({ ...o, paymentDetail: null });
+  },
+  async createOrder(_req, body) {
+    const input = createOrderSchema.parse(body);
+    let total = 0;
+    const lines = [];
+    for (const it of input.items) {
+      const [p] = await db.select().from(products).where(eq(products.id, it.productId));
+      if (!p) return bad("Produto não encontrado.", 404);
+      if (p.priceCents <= 0 || p.stock < it.qty) return bad("Produto sem estoque ou sem preço.", 400);
+      total += p.priceCents * it.qty;
+      lines.push({ product: p, ...it });
+    }
+    const orderCode = code();
+    const expiresAt = Date.now() + PAYMENT_TIMEOUT_MS;
+    const [order] = await db.insert(orders).values({
+      code: orderCode, status: "aguardando_pagamento", paymentMethod: input.payment.method,
+      paymentStatus: "processando", totalCents: total,
+      customerName: input.customer.name, customerEmail: input.customer.email,
+      customerPhone: input.customer.phone, customerCpf: input.customer.cpf.replace(/\D/g, ""),
+      cep: input.address.cep, street: input.address.street, number: input.address.number,
+      complement: input.address.complement || null, district: input.address.district,
+      city: input.address.city, state: input.address.state,
+      createdAt: Date.now(), paymentExpiresAt: expiresAt,
+    }).returning();
+    for (const l of lines) {
+      await db.insert(orderItems).values({ orderId: order.id, productId: l.product.id, name: l.product.name, size: l.size, qty: l.qty, unitPriceCents: l.product.priceCents });
+      await db.update(products).set({ stock: l.product.stock - l.qty }).where(eq(products.id, l.product.id));
+    }
+    const { firstName, lastName } = names(input.customer.name);
+    const amount = total / 100;
+    try {
+      const mp = await createPayment({
+        transactionAmount: amount,
+        description: `Pedido ${orderCode} — 2K Imports`,
+        paymentMethodId: input.payment.method === "pix" ? "pix" : (input.payment.paymentMethodId || "visa"),
+        externalReference: orderCode,
+        token: input.payment.cardToken,
+        issuerId: input.payment.issuerId,
+        installments: input.payment.installments,
+        payer: { email: input.customer.email, firstName, lastName, identification: { type: "CPF", number: input.customer.cpf.replace(/\D/g, "") } },
+      });
+      const qr = mp.point_of_interaction?.transaction_data?.qr_code_base64 || null;
+      const copyPaste = mp.point_of_interaction?.transaction_data?.qr_code || null;
+      // A contagem de 5 min só começa quando QR + copia-e-cola aparecem.
+      await db.update(orders).set({ mpPaymentId: String(mp.id), paymentStatus: mp.status, paymentDetail: mp.status_detail || null, pixQrBase64: qr, pixCopyPaste: copyPaste }).where(eq(orders.id, order.id));
+      if (mp.status === "approved") {
+        await db.update(orders).set({ status: "pago" }).where(eq(orders.id, order.id));
+        const [fresh] = await db.select().from(orders).where(eq(orders.id, order.id));
+        if (fresh) await notifyApproved(fresh);
+      } else {
+        void pollPayment(order.id, mp.id, expiresAt);
+      }
+      return json({ code: orderCode, paymentStatus: mp.status, pixQrBase64: qr, pixCopyPaste: copyPaste, expiresAt, friendlyError: mp.status === "rejected" ? friendlyError(mp.status_detail || "rejected") : null });
+    } catch (e: any) {
+      const detail = e?.body ? `${e.body.message || ""} ${JSON.stringify(e.body.cause || [])}`.trim() : String(e?.message || e);
+      await db.update(orders).set({ paymentStatus: "rejected", status: "pagamento_recusado", paymentDetail: detail.slice(0, 4000) }).where(eq(orders.id, order.id));
+      await returnStock(order.id);
+      console.error("Mercado Pago error:", detail);
+      return json({ code: orderCode, paymentStatus: "rejected", friendlyError: friendlyError(detail) }, 200);
+    }
+  },
+  async recordPaymentResult(_req, body) {
+    const { code: c, paymentStatus, mpPaymentId, paymentDetail, pixQrBase64, pixCopyPaste } = z.object({
+      code: z.string(), paymentStatus: z.enum(["approved", "pending", "in_process", "rejected", "cancelled", "refunded"]),
+      mpPaymentId: z.string().optional(), paymentDetail: z.string().max(4000).optional(),
+      pixQrBase64: z.string().max(20000).optional(), pixCopyPaste: z.string().max(2000).optional(),
+    }).parse(body);
+    const [o] = await db.select().from(orders).where(eq(orders.code, c));
+    if (!o) return bad("Pedido não encontrado.", 404);
+    await db.update(orders).set({
+      paymentStatus, mpPaymentId: mpPaymentId ?? o.mpPaymentId, paymentDetail: paymentDetail ?? o.paymentDetail,
+      pixQrBase64: pixQrBase64 ?? o.pixQrBase64, pixCopyPaste: pixCopyPaste ?? o.pixCopyPaste,
+      status: paymentStatus === "approved" ? "pago" : paymentStatus === "rejected" ? "pagamento_recusado" : o.status,
+    }).where(eq(orders.id, o.id));
+    if (paymentStatus === "approved") {
+      const [fresh] = await db.select().from(orders).where(eq(orders.id, o.id));
+      if (fresh && !fresh.emailNotifiedAt) await notifyApproved(fresh);
+    }
+    if (paymentStatus === "rejected" || paymentStatus === "cancelled") await returnStock(o.id);
+    return json({ ok: true });
+  },
+  async cancelOrder(_req, body) {
+    const { code: c } = z.object({ code: z.string() }).parse(body);
+    const [o] = await db.select().from(orders).where(eq(orders.code, c));
+    if (!o) return bad("Pedido não encontrado.", 404);
+    if (o.paymentStatus === "approved") return bad("Pedido já pago, não pode ser cancelado.", 400);
+    try { if (o.mpPaymentId) await cancelPayment(o.mpPaymentId); } catch {}
+    await db.update(orders).set({ paymentStatus: "cancelled", status: "cancelado", paymentDetail: "Cancelado pelo cliente." }).where(eq(orders.id, o.id));
+    await returnStock(o.id);
+    return json({ ok: true });
+  },
+  async expireOrder(_req, body) {
+    const { code: c } = z.object({ code: z.string() }).parse(body);
+    const [o] = await db.select().from(orders).where(eq(orders.code, c));
+    if (!o) return bad("Pedido não encontrado.", 404);
+    if (o.paymentStatus === "approved") return json({ ok: true });
+    try { if (o.mpPaymentId) await cancelPayment(o.mpPaymentId); } catch {}
+    await db.update(orders).set({ paymentStatus: "cancelled", status: "cancelado_expirado", paymentDetail: "Pagamento não confirmado em 5 minutos: pedido cancelado e produto devolvido ao estoque." }).where(eq(orders.id, o.id));
+    await returnStock(o.id);
+    return json({ ok: true });
+  },
+  async markEmailNotified(_req, body) {
+    const { code: c, sent, detail } = z.object({ code: z.string(), sent: z.boolean(), detail: z.string().optional() }).parse(body);
+    await db.update(orders).set({ emailNotifiedAt: Date.now(), emailNoticeDetail: detail || null }).where(eq(orders.code, c));
+    return json({ ok: true });
+  },
+  async markWhatsappNotified(_req, body) {
+    // Legado: a confirmação agora vai por e-mail; não dispara WhatsApp.
+    const { code: c, sent, detail } = z.object({ code: z.string(), sent: z.boolean(), detail: z.string().optional() }).parse(body);
+    await db.update(orders).set({ whatsappNotifiedAt: Date.now(), whatsappNoticeDetail: detail || null }).where(eq(orders.code, c));
+    return json({ ok: true });
+  },
+};
+
+Bun.serve({
+  port: PORT,
+  async fetch(req) {
+    const url = new URL(req.url);
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type, X-Admin-Token" } });
+    if (url.pathname === "/health") return json({ ok: true });
+    const m = url.pathname.match(/^\/api\/([a-zA-Z]+)$/);
+    if (req.method === "POST" && m && handlers[m[1]]) {
+      try {
+        const body = await req.json().catch(() => ({}));
+        return await handlers[m[1]](req, body);
+      } catch (e: any) {
+        console.error(e);
+        return bad(e?.message || "Erro interno", 400);
+      }
+    }
+    return bad("Rota não encontrada.", 404);
+  },
+});
+console.log(`2K Imports rodando na porta ${PORT}`);
