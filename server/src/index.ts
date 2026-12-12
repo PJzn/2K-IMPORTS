@@ -26,10 +26,12 @@ const bad = (msg: string, status = 400) => json({ error: msg }, status);
 
 // Erro técnico do Mercado Pago: só vai para o console/painel do dono.
 // O cliente recebe apenas uma mensagem amigável.
-const friendlyError = (detail: string) =>
-  detail.includes("high_risk") || detail.includes("rejected")
-    ? "Pagamento não aprovado. Confira os dados do cartão ou tente outro método de pagamento."
-    : "Pagamento não aprovado. Tente novamente ou escolha outro método de pagamento.";
+const friendlyError = (detail: string, method?: string) => {
+  if (method === "pix") return "Pagamento Pix não aprovado. Tente de novo no Pix, ou pague com cartão.";
+  if (detail.includes("high_risk") || detail.includes("rejected"))
+    return "Pagamento não aprovado. Confira os dados do cartão ou tente outro método de pagamento.";
+  return "Pagamento não aprovado. Tente novamente ou escolha outro método de pagamento.";
+};
 
 const code = () => `IMP-${Math.random().toString(36).slice(2, 8).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
 const names = (full: string) => {
@@ -176,13 +178,13 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
       } else {
         void pollPayment(order.id, mp.id, expiresAt);
       }
-      return json({ code: orderCode, paymentStatus: mp.status, pixQrBase64: qr, pixCopyPaste: copyPaste, expiresAt, friendlyError: mp.status === "rejected" ? friendlyError(mp.status_detail || "rejected") : null });
+      return json({ code: orderCode, paymentStatus: mp.status, pixQrBase64: qr, pixCopyPaste: copyPaste, expiresAt, friendlyError: mp.status === "rejected" ? friendlyError(mp.status_detail || "rejected", input.payment.method) : null });
     } catch (e: any) {
       const detail = e?.body ? `${e.body.message || ""} ${JSON.stringify(e.body.cause || [])}`.trim() : String(e?.message || e);
       await db.update(orders).set({ paymentStatus: "rejected", status: "pagamento_recusado", paymentDetail: detail.slice(0, 4000) }).where(eq(orders.id, order.id));
       await returnStock(order.id);
       console.error("Mercado Pago error:", detail);
-      return json({ code: orderCode, paymentStatus: "rejected", friendlyError: friendlyError(detail) }, 200);
+      return json({ code: orderCode, paymentStatus: "rejected", friendlyError: friendlyError(detail, input.payment.method) }, 200);
     }
   },
   async recordPaymentResult(_req, body) {
