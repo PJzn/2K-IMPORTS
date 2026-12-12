@@ -78,7 +78,7 @@ type SortOrder = "recentes" | "menor-preco" | "maior-preco";
 const FAVORITES_KEY = "imports-favorites";
 const RECENT_KEY = "imports-recent";
 const DEFAULT_SHIPPING_NOTE = "Frete calculado no checkout por CEP";
-const DEFAULT_INSTAGRAM_HANDLE = "@2kdostrampos7"; // o dono pode trocar no painel da loja
+const DEFAULT_INSTAGRAM_HANDLE = "@2kimports_reserva"; // o dono pode trocar no painel da loja
 const DEFAULT_SETTINGS: StoreSettings = {
   instagramHandle: DEFAULT_INSTAGRAM_HANDLE,
   shippingNote: DEFAULT_SHIPPING_NOTE,
@@ -156,6 +156,43 @@ function maskExpiry(v: string, deleting: boolean) {
   if (d.length > 2) return `${d.slice(0, 2)}/${d.slice(2)}`;
   if (d.length === 2 && !deleting) return `${d}/`;
   return d;
+}
+
+/** Contagem regressiva ao vivo para o lançamento: 30/01/2027, 16h. */
+const LAUNCH_AT = new Date("2027-01-30T16:00:00-03:00").getTime();
+function LaunchCountdown() {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  const diff = Math.max(0, LAUNCH_AT - now);
+  const days = Math.floor(diff / 86_400_000);
+  const hours = Math.floor((diff / 3_600_000) % 24);
+  const minutes = Math.floor((diff / 60_000) % 60);
+  const seconds = Math.floor((diff / 1000) % 60);
+  const units = [
+    { v: days, label: "dias" },
+    { v: hours, label: "horas" },
+    { v: minutes, label: "min" },
+    { v: seconds, label: "seg" },
+  ];
+  return (
+    <div className="mt-6 w-fit rounded-2xl border border-sky-400/30 bg-sky-400/10 p-4" aria-label="Contagem regressiva para o lançamento">
+      <p className="flex items-center gap-2 text-xs font-black uppercase tracking-[0.25em] text-sky-300">
+        <span className="h-2 w-2 animate-pulse-soft rounded-full bg-sky-400" aria-hidden />
+        Lançamento em breve · 30 de janeiro de 2027, às 16h
+      </p>
+      <div className="mt-3 flex gap-2 sm:gap-3">
+        {units.map((u) => (
+          <div key={u.label} className="min-w-14 rounded-xl bg-black/50 px-2 py-2 text-center sm:min-w-16">
+            <span className="font-display block text-2xl tabular-nums text-white sm:text-3xl">{String(u.v).padStart(2, "0")}</span>
+            <span className="text-[11px] font-bold uppercase tracking-widest text-[var(--dim)]">{u.label}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 /** 16 linhas brancas inclinadas atrás dos produtos, aparecendo e sumindo ao rolar. */
@@ -2116,7 +2153,7 @@ function StoreSettingsPanel() {
             <label className="text-sm font-bold text-white">
               Instagram (@handle)
               <input
-                aria-label="Instagram da loja" placeholder="@2kdostrampos7"
+                aria-label="Instagram da loja" placeholder="@2kimports_reserva"
                 className={`${inputCls} mt-1 w-full`} value={instagram}
                 onChange={(e) => setInstagram(e.target.value)}
               />
