@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-ArrowLeft, BadgeCheck, Clock, CreditCard, Landmark, Loader2, Lock, Mail, MessageCircle, Minus, Plus,
-QrCode, ShieldCheck, ShoppingBag, Trash2, Truck, X,
+ArrowLeft, BadgeCheck, Clock, CreditCard, Heart, Landmark, Loader2, Lock, Mail, MessageCircle, Minus, Plus,
+QrCode, Ruler, Search, Share2, ShieldCheck, ShoppingBag, Trash2, Truck, X,
 } from "lucide-react";
-import { api, type Product } from "./api";
+import { api, type Product, type StoreSettings } from "./api";
 import conjuntoImg from "./assets/conjunto.webp";
 import blusaImg from "./assets/blusa.webp";
 import calcaImg from "./assets/calca.webp";
@@ -73,6 +73,66 @@ type Size = (typeof SIZES)[number];
 type CartItem = { productId: number; size: Size; qty: number };
 type View = "loja" | "checkout" | "confirmacao" | "painel";
 type PayMethod = "pix" | "credit" | "debit";
+type SortOrder = "recentes" | "menor-preco" | "maior-preco";
+
+const FAVORITES_KEY = "imports-favorites";
+const RECENT_KEY = "imports-recent";
+const DEFAULT_SHIPPING_NOTE = "Frete calculado no checkout por CEP";
+const DEFAULT_INSTAGRAM_HANDLE = "@2kdostrampos7"; // o dono pode trocar no painel da loja
+const DEFAULT_SETTINGS: StoreSettings = {
+  instagramHandle: DEFAULT_INSTAGRAM_HANDLE,
+  shippingNote: DEFAULT_SHIPPING_NOTE,
+  freeShippingAboveCents: null,
+};
+
+function readIdList(key: string): number[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(key) ?? "[]") as unknown;
+    return Array.isArray(raw) ? raw.filter((v): v is number => typeof v === "number") : [];
+  } catch { return []; }
+}
+function readSlugList(key: string): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(key) ?? "[]") as unknown;
+    return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === "string") : [];
+  } catch { return []; }
+}
+
+/** Link público de uma peça, para compartilhar. */
+function productLink(slug: string): string {
+  return `https://2k-imports.pages.dev/#produto-${slug}`;
+}
+
+/** Compartilha a peça (navigator.share) ou copia o link. Devolve o texto de feedback. */
+async function shareProductLink(product: Product): Promise<string> {
+  const url = productLink(product.slug);
+  const text = `${product.name} — 2K IMPORTS (Syna World)`;
+  if (typeof navigator !== "undefined" && navigator.share) {
+    try {
+      await navigator.share({ title: "2K IMPORTS", text, url });
+      return "Compartilhado!";
+    } catch {
+      // Usuário fechou o menu de compartilhar: não é erro, sem feedback.
+      return "";
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    return "Link copiado!";
+  } catch {
+    return "Não foi possível copiar o link.";
+  }
+}
+
+/** Rótulo amigável do status do pedido (aguardando/aprovado/recusado/cancelado). */
+function orderStatusLabel(order: { status: string; paymentStatus: string }): string {
+  if (order.status === "cancelado_cliente") return "Cancelado por você";
+  if (order.status === "cancelado_expirado") return "Cancelado (tempo esgotado)";
+  if (order.paymentStatus === "approved") return "Aprovado";
+  if (order.paymentStatus === "rejected") return "Recusado";
+  if (order.paymentStatus === "cancelled") return "Cancelado";
+  return "Aguardando pagamento";
+}
 
 function formatPrice(cents: number): string {
   if (cents <= 0) return "R$ 0.000,00";
@@ -151,6 +211,31 @@ export function App() {
     try { return JSON.parse(localStorage.getItem("imports-cart") ?? "[]") as CartItem[]; } catch { return []; }
   });
   const [cartOpen, setCartOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<SortOrder>("recentes");
+  const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
+  const [favorites, setFavorites] = useState<number[]>(() => readIdList(FAVORITES_KEY));
+  const [recent, setRecent] = useState<string[]>(() => readSlugList(RECENT_KEY));
+  // Configurações da loja (Instagram, aviso de frete, frete grátis):
+  // se o backend ainda não tiver a rota, cai no padrão sem quebrar a loja.
+  const settingsQuery = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => api.getSettings(),
+    retry: false,
+  });
+  const settings: StoreSettings = settingsQuery.data ?? DEFAULT_SETTINGS;
+
+  useEffect(() => { localStorage.setItem(FAVORITES_KEY, JSON.stringify(favorites)); }, [favorites]);
+  useEffect(() => { localStorage.setItem(RECENT_KEY, JSON.stringify(recent)); }, [recent]);
+
+  const toggleFavorite = (productId: number) => {
+    setFavorites((prev) =>
+      prev.includes(productId) ? prev.filter((id) => id !== productId) : [...prev, productId],
+    );
+  };
+  const recordRecent = (slug: string) => {
+    setRecent((prev) => [slug, ...prev.filter((s) => s !== slug)].slice(0, 6));
+  };
 
   useEffect(() => { localStorage.setItem("imports-cart", JSON.stringify(cart)); }, [cart]);
 
@@ -161,7 +246,21 @@ export function App() {
     .filter((l): l is { item: CartItem; product: Product } => Boolean(l.product));
   const cartCount = cart.reduce((sum, i) => sum + i.qty, 0);
   const cartTotal = cartLines.reduce((sum, l) => sum + l.product.priceCents * l.item.qty, 0);
-  const visible = category === "Tudo" ? products : products.filter((p) => p.category === category);
+  const visible = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    let list = category === "Tudo" ? products : products.filter((p) => p.category === category);
+    if (showFavoritesOnly) list = list.filter((p) => favorites.includes(p.id));
+    if (query) list = list.filter((p) => p.name.toLowerCase().includes(query));
+    const sorted = [...list];
+    if (sort === "menor-preco") sorted.sort((a, b) => a.priceCents - b.priceCents);
+    if (sort === "maior-preco") sorted.sort((a, b) => b.priceCents - a.priceCents);
+    if (sort === "recentes") sorted.sort((a, b) => b.id - a.id);
+    return sorted;
+  }, [products, category, search, showFavoritesOnly, favorites, sort]);
+  const recentProducts = useMemo(
+    () => recent.map((slug) => products.find((p) => p.slug === slug)).filter((p): p is Product => Boolean(p)),
+    [recent, products],
+  );
 
   const addToCart = (productId: number, size: Size) => {
     setCart((prev) => {
@@ -245,6 +344,15 @@ export function App() {
                 <span className="flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3 py-2"><CreditCard size={16} className="text-sky-400" /> Crédito e débito</span>
                 <span className="flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3 py-2"><Truck size={16} className="text-sky-400" /> Entrega no seu endereço</span>
               </div>
+              <p className="mt-4 flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--dim)]">
+                <Truck size={16} className="shrink-0 text-sky-400" />
+                <span>{settings.shippingNote || DEFAULT_SHIPPING_NOTE}</span>
+                {settings.freeShippingAboveCents !== null && (
+                  <span className="rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-black uppercase tracking-wide text-emerald-300">
+                    Frete grátis acima de {formatPrice(settings.freeShippingAboveCents)}
+                  </span>
+                )}
+              </p>
             </section>
 
             <div className="flex flex-wrap gap-2" role="tablist" aria-label="Categorias">
@@ -257,31 +365,119 @@ export function App() {
                   {c}
                 </button>
               ))}
+              <button
+                type="button" aria-pressed={showFavoritesOnly}
+                onClick={() => setShowFavoritesOnly((v) => !v)}
+                className={`flex items-center gap-1.5 rounded-full px-4 py-2 text-sm font-bold uppercase tracking-wide ${showFavoritesOnly ? "bg-red-600 text-white" : "border border-white/20 text-white"}`}
+              >
+                <Heart size={15} fill={showFavoritesOnly ? "currentColor" : "none"} /> Favoritos{favorites.length > 0 ? ` (${favorites.length})` : ""}
+              </button>
+            </div>
+
+            <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+              <label className="relative flex-1">
+                <span className="sr-only">Buscar produto pelo nome</span>
+                <Search size={18} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--dim)]" />
+                <input
+                  type="search" value={search} onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Buscar produto pelo nome…"
+                  aria-label="Buscar produto pelo nome"
+                  className={`${inputCls} w-full pl-10`}
+                />
+              </label>
+              <label className="w-full sm:w-56">
+                <span className="sr-only">Ordenar produtos</span>
+                <select
+                  value={sort} onChange={(e) => setSort(e.target.value as SortOrder)}
+                  aria-label="Ordenar produtos"
+                  className="w-full rounded-xl border border-white/15 bg-[#0d1220] px-3.5 py-3 text-base font-semibold text-white outline-none focus:border-sky-400"
+                >
+                  <option value="recentes">Mais recentes</option>
+                  <option value="menor-preco">Menor preço</option>
+                  <option value="maior-preco">Maior preço</option>
+                </select>
+              </label>
             </div>
 
             {store.isPending && <p className="flex items-center gap-2 py-16 text-[var(--dim)]"><Loader2 className="animate-spin" size={18} /> Carregando a loja…</p>}
             {store.error && <p className="py-16 text-red-400">Não foi possível carregar a loja. Recarregue a página.</p>}
 
             {category === "Conjuntos" ? (
-              <ConjuntosVariants products={products} onAdd={addToCart} />
+              <ConjuntosVariants
+                products={products} onAdd={addToCart}
+                favorites={favorites} onToggleFavorite={toggleFavorite} onView={recordRecent}
+              />
             ) : (
-              <section className="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4" aria-label="Produtos">
-                {visible.map((product) => (
-                  <ProductCard key={product.id} product={product} onAdd={addToCart} />
-                ))}
+              <>
+                {visible.length === 0 && !store.isPending && (
+                  <p className="py-10 text-[var(--dim)]">
+                    {showFavoritesOnly
+                      ? "Você ainda não favoritou nenhuma peça — toque no coração de um produto para guardar aqui."
+                      : "Nenhum produto encontrado com essa busca. Tente outro nome."}
+                  </p>
+                )}
+                <section className="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4" aria-label="Produtos">
+                  {visible.map((product) => (
+                    <ProductCard
+                      key={product.id} product={product} onAdd={addToCart}
+                      isFavorite={favorites.includes(product.id)}
+                      onToggleFavorite={() => toggleFavorite(product.id)}
+                      onView={() => recordRecent(product.slug)}
+                    />
+                  ))}
+                </section>
+              </>
+            )}
+
+            {recentProducts.length > 0 && (
+              <section className="mt-10" aria-label="Vistos recentemente">
+                <h2 className="text-xs font-black uppercase tracking-[0.25em] text-sky-400">Vistos recentemente</h2>
+                <div className="mt-3 flex gap-3 overflow-x-auto pb-2 [scrollbar-width:thin]">
+                  {recentProducts.map((p) => (
+                    <button
+                      key={p.id} type="button"
+                      onClick={() => {
+                        recordRecent(p.slug);
+                        document.getElementById(`produto-${p.slug}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+                      }}
+                      className="w-36 shrink-0 overflow-hidden rounded-2xl border border-white/10 bg-[#0d1220]/90 text-left"
+                    >
+                      <img src={productImage(p)} alt={p.name} loading="lazy" className="aspect-[4/5] w-full object-cover" />
+                      <span className="block truncate p-2 text-xs font-bold text-white">{p.name}</span>
+                      <span className="block px-2 pb-2 text-xs font-black text-sky-300">{formatPrice(p.priceCents)}</span>
+                    </button>
+                  ))}
+                </div>
               </section>
             )}
 
+            <TrackOrder />
+
+            <HelpSections instagramHandle={settings.instagramHandle || DEFAULT_INSTAGRAM_HANDLE} />
+
             <footer className="mt-16 border-t border-white/10 pt-6 text-sm text-[var(--dim)]">
-              <p className="font-display italic text-white">2K IMPORTS<span className="text-sky-400">.</span></p>
+              <p className="font-display text-lg italic text-white">2K IMPORTS<span className="text-sky-400">.</span></p>
+              <p className="mt-1 font-semibold text-white">Syna World · Streetwear</p>
+              <p className="mt-2">Lançamento: 30 de janeiro de 2027, às 16h</p>
               <p className="mt-2 flex items-center gap-2"><ShieldCheck size={16} className="text-sky-400" /> Pagamento processado pelo Mercado Pago, dentro do checkout da 2K Imports.</p>
+              <nav className="mt-4 flex flex-wrap gap-x-5 gap-y-2 font-semibold">
+                <a href="#faq" className="text-sky-300 hover:underline">Dúvidas frequentes</a>
+                <a href="#trocas" className="text-sky-300 hover:underline">Trocas e devoluções</a>
+                <a href="#privacidade" className="text-sky-300 hover:underline">Privacidade</a>
+                <a
+                  href={`https://instagram.com/${(settings.instagramHandle || DEFAULT_INSTAGRAM_HANDLE).replace(/^@/, "")}`}
+                  target="_blank" rel="noreferrer" className="text-sky-300 hover:underline"
+                >
+                  Instagram {settings.instagramHandle || DEFAULT_INSTAGRAM_HANDLE}
+                </a>
+              </nav>
             </footer>
           </>
         )}
 
         {view === "checkout" && (
           <Checkout
-            lines={cartLines} totalCents={cartTotal}
+            lines={cartLines} totalCents={cartTotal} settings={settings}
             onBack={() => setView("loja")}
             onDone={(code) => {
               setOrderCode(code);
@@ -355,6 +551,210 @@ export function App() {
   );
 }
 
+/** Guia de medidas genérico (P–GG), expandível, perto dos botões de tamanho. */
+function SizeGuide() {
+  return (
+    <details className="mt-3 rounded-xl border border-white/10 bg-white/5 p-3">
+      <summary className="flex cursor-pointer items-center gap-2 text-sm font-bold text-white">
+        <Ruler size={16} className="text-sky-400" /> Guia de medidas
+      </summary>
+      <p className="mt-2 text-xs text-[var(--dim)]">
+        Medidas aproximadas em cm, guia genérico – pode variar por peça.
+      </p>
+      <table className="mt-2 w-full text-left text-sm">
+        <thead>
+          <tr className="text-xs uppercase tracking-wide text-[var(--dim)]">
+            <th className="py-1 pr-2">Tamanho</th><th className="py-1 pr-2">Tórax</th><th className="py-1 pr-2">Comprimento</th><th className="py-1">Manga</th>
+          </tr>
+        </thead>
+        <tbody className="text-white">
+          <tr><td className="py-1 pr-2 font-bold">P</td><td className="py-1 pr-2">96–100</td><td className="py-1 pr-2">66–68</td><td className="py-1">20–21</td></tr>
+          <tr><td className="py-1 pr-2 font-bold">M</td><td className="py-1 pr-2">100–104</td><td className="py-1 pr-2">68–70</td><td className="py-1">21–22</td></tr>
+          <tr><td className="py-1 pr-2 font-bold">G</td><td className="py-1 pr-2">104–108</td><td className="py-1 pr-2">70–72</td><td className="py-1">22–23</td></tr>
+          <tr><td className="py-1 pr-2 font-bold">GG</td><td className="py-1 pr-2">108–112</td><td className="py-1 pr-2">72–74</td><td className="py-1">23–24</td></tr>
+        </tbody>
+      </table>
+      <p className="mt-2 text-xs text-[var(--dim)]">
+        Na dúvida entre dois tamanhos, prefira o maior. Para calças e casacos, as medidas seguem a mesma referência de P a GG.
+      </p>
+    </details>
+  );
+}
+
+/** Botões de tamanho (mín. 44px de altura) + aviso quando falta escolher. */
+function SizeSelector({ size, onPick, showError, label }: {
+  size: Size | null;
+  onPick: (s: Size) => void;
+  showError: boolean;
+  label: string;
+}) {
+  return (
+    <>
+      <div className="mt-3 flex gap-1.5" aria-label={label}>
+        {SIZES.map((s) => (
+          <button
+            key={s} type="button" onClick={() => onPick(s)} aria-pressed={size === s}
+            aria-label={`Tamanho ${s}`}
+            className={`min-h-11 flex-1 rounded-lg py-3 text-sm font-bold ${size === s ? "bg-white text-black" : "border border-white/20 text-white"}`}
+          >
+            {s}
+          </button>
+        ))}
+      </div>
+      {showError && (
+        <p role="alert" className="mt-2 text-sm font-semibold text-red-300">
+          Escolha um tamanho (P, M, G ou GG) antes de adicionar.
+        </p>
+      )}
+    </>
+  );
+}
+
+/** Acompanhar pedido: consulta o status pelo código (ex.: IMP-XXXX-0000). */
+function TrackOrder() {
+  const [code, setCode] = useState("");
+  const [result, setResult] = useState<{ code: string; status: string; totalCents: number; items: { name: string; size: string; qty: number }[] } | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const track = useMutation({
+    mutationFn: (c: string) => api.getOrderStatus(c),
+    onError: () => { setResult(null); setError("Pedido não encontrado."); setLoading(false); },
+    onSuccess: (data) => {
+      setLoading(false);
+      if (!data.order) { setResult(null); setError("Pedido não encontrado."); return; }
+      setError("");
+      setResult({
+        code: data.order.code,
+        status: orderStatusLabel(data.order),
+        totalCents: data.order.totalCents,
+        items: data.order.items.map((i) => ({ name: i.name, size: i.size, qty: i.qty })),
+      });
+    },
+  });
+  return (
+    <section className="mt-12 rounded-3xl border border-white/10 bg-[#0d1220]/90 p-5" aria-label="Acompanhar pedido">
+      <h2 className="font-display text-xl italic text-white">ACOMPANHAR PEDIDO</h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Digitou o código do pedido (ex.: IMP-XXXX-0000) e veja o status, o total e as peças.
+      </p>
+      <form
+        className="mt-4 flex flex-col gap-2 sm:flex-row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const c = code.trim().toUpperCase();
+          if (!c) { setError("Digite o código do pedido."); setResult(null); return; }
+          setError(""); setResult(null); setLoading(true);
+          track.mutate(c);
+        }}
+      >
+        <input
+          value={code} onChange={(e) => setCode(e.target.value.toUpperCase())}
+          placeholder="IMP-XXXX-0000" aria-label="Código do pedido"
+          className={`${inputCls} w-full flex-1 uppercase`}
+        />
+        <button
+          type="submit" disabled={loading}
+          className="w-full rounded-xl bg-[var(--accent)] px-6 py-3 text-sm font-black uppercase tracking-wide text-white disabled:opacity-50 sm:w-auto"
+        >
+          {loading ? "Buscando…" : "Acompanhar"}
+        </button>
+      </form>
+      {error && <p role="alert" className="mt-3 text-sm font-semibold text-red-300">{error}</p>}
+      {result && (
+        <div className="mt-4 rounded-2xl border border-white/10 bg-white/5 p-4 text-sm">
+          <p className="font-black text-white">
+            Pedido {result.code} · {result.status} · {formatPrice(result.totalCents)}
+          </p>
+          {result.items.length > 0 ? (
+            <ul className="mt-2 space-y-1 text-[var(--dim)]">
+              {result.items.map((i, idx) => (
+                <li key={idx} className="text-white">{i.qty}x {i.name} ({i.size})</li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-2 text-[var(--dim)]">As peças deste pedido não aparecem aqui — fale com a loja pelo Instagram.</p>
+          )}
+          <p className="mt-2 text-[var(--dim)]">
+            {result.status === "Aprovado"
+              ? "Pagamento aprovado! Seu pedido já está sendo preparado para envio."
+              : result.status.startsWith("Cancelado") || result.status === "Recusado"
+                ? "Este pedido não segue para envio. Se pagou e acha que houve erro, fale com a loja."
+                : "Aguardando a confirmação do pagamento. Pagou no Pix? A confirmação aparece em poucos instantes."}
+          </p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Ajuda e informações da loja, em acordeões para a página ficar compacta. */
+function HelpSections({ instagramHandle }: { instagramHandle: string }) {
+  const itemCls = "rounded-2xl border border-white/10 bg-[#0d1220]/90 px-4 py-3";
+  const summaryCls = "cursor-pointer text-sm font-bold text-white";
+  const textCls = "mt-2 text-sm leading-relaxed text-[var(--dim)]";
+  return (
+    <section className="mt-12 space-y-3" aria-label="Ajuda e informações da loja">
+      <h2 className="font-display text-2xl italic text-white">AJUDA E <span className="text-sky-400">INFORMAÇÕES</span></h2>
+
+      <details id="faq" className={itemCls} open>
+        <summary className={summaryCls}>Dúvidas frequentes (FAQ)</summary>
+        <div className={textCls}>
+          <p><strong className="text-white">Como escolho o tamanho?</strong> As peças vão de P a GG. Toque em “Guia de medidas” ao lado dos tamanhos para ver a tabela aproximada em cm.</p>
+          <p className="mt-2"><strong className="text-white">Como recebo meu pedido?</strong> Enviamos pelos Correios ou transportadora para o endereço do checkout. O frete é calculado no checkout por CEP e o prazo varia por região — é confirmado após o pedido.</p>
+          <p className="mt-2"><strong className="text-white">Como pago?</strong> No checkout da própria loja: Pix, cartão de crédito em até 12x ou débito. O pagamento é processado pelo Mercado Pago, por trás, sem sair da loja.</p>
+          <p className="mt-2"><strong className="text-white">Quanto tempo tenho para pagar no Pix?</strong> 5 minutos a partir do momento em que o QR Code aparece na tela. Acabou o tempo sem pagamento, o pedido é cancelado e a peça volta ao estoque.</p>
+          <p className="mt-2"><strong className="text-white">Posso trocar?</strong> Sim, em até 7 dias por arrependimento (CDC), com a peça sem uso e com etiqueta. Troca por tamanho ou defeito também é possível — fale com a loja pelo Instagram {instagramHandle}.</p>
+        </div>
+      </details>
+
+      <details id="entrega" className={itemCls}>
+        <summary className={summaryCls}>Entrega</summary>
+        <p className={textCls}>
+          Enviamos pelos Correios ou transportadora para todo o Brasil. O frete é calculado no checkout por CEP —
+          não há valor fixo: o prazo varia por região e é confirmado após o pedido. Assim que o pedido sai, você
+          acompanha o status pelo código do pedido aqui na loja.
+        </p>
+      </details>
+
+      <details id="trocas" className={itemCls}>
+        <summary className={summaryCls}>Trocas e devoluções</summary>
+        <p className={textCls}>
+          Você tem 7 dias corridos após o recebimento para desistir da compra (arrependimento, conforme o CDC),
+          com a peça sem uso e com a etiqueta. Também trocamos por tamanho ou por defeito. Para trocar ou devolver,
+          fale com a loja pelo Instagram {instagramHandle} informando o código do pedido.
+        </p>
+      </details>
+
+      <details id="pagamento" className={itemCls}>
+        <summary className={summaryCls}>Pagamento</summary>
+        <p className={textCls}>
+          Pix, cartão de crédito em até 12x e cartão de débito, direto no checkout da 2K Imports. O pagamento é
+          processado pelo Mercado Pago por trás — seus dados de pagamento não passam pelo servidor da loja.
+        </p>
+      </details>
+
+      <details id="privacidade" className={itemCls}>
+        <summary className={summaryCls}>Privacidade (LGPD)</summary>
+        <p className={textCls}>
+          Seus dados (nome, e-mail, telefone, CPF e endereço) são usados só para processar o pedido, o pagamento e
+          a entrega. Não vendemos nem compartilhamos seus dados com terceiros fora do necessário para cumprir o
+          pedido (pagamento via Mercado Pago e envio via Correios/transportadora).
+        </p>
+      </details>
+
+      <details id="termos" className={itemCls}>
+        <summary className={summaryCls}>Termos de compra</summary>
+        <p className={textCls}>
+          Ao comprar na 2K Imports você confirma que os dados informados estão corretos e que leu as informações de
+          entrega, pagamento e trocas desta página. Preços e estoque são os exibidos na vitrine no momento da compra.
+          O pedido só é confirmado após a aprovação do pagamento. Em caso de divergência, fale com a loja pelo
+          Instagram {instagramHandle}.
+        </p>
+      </details>
+    </section>
+  );
+}
+
 /**
  * Aba Conjuntos: quadradinhos de cor + carrossel do conjunto escolhido.
  * Escolher uma cor mostra SÓ aquele conjunto: desliza pro lado para ver
@@ -363,10 +763,18 @@ export function App() {
  * as 5 cores têm produto real no backend; "em breve" só aparece se
  * o produto ainda não existir no banco (ex.: antes do deploy).
  */
-function ConjuntosVariants({ products, onAdd }: { products: Product[]; onAdd: (id: number, size: Size) => void }) {
+function ConjuntosVariants({ products, onAdd, favorites, onToggleFavorite, onView }: {
+  products: Product[];
+  onAdd: (id: number, size: Size) => void;
+  favorites: number[];
+  onToggleFavorite: (productId: number) => void;
+  onView: (slug: string) => void;
+}) {
   const [variantId, setVariantId] = useState(CONJUNTO_VARIANTS[0].id);
   const [slide, setSlide] = useState(0);
-  const [size, setSize] = useState<Size>("M");
+  const [size, setSize] = useState<Size | null>(null);
+  const [sizeError, setSizeError] = useState(false);
+  const [shareFeedback, setShareFeedback] = useState("");
   const trackRef = useRef<HTMLDivElement>(null);
   const variant = CONJUNTO_VARIANTS.find((v) => v.id === variantId) ?? CONJUNTO_VARIANTS[0];
   const product = variant.productSlug ? products.find((p) => p.slug === variant.productSlug) : undefined;
@@ -391,9 +799,12 @@ function ConjuntosVariants({ products, onAdd }: { products: Product[]; onAdd: (i
   const pickColor = (id: string) => {
     setVariantId(id);
     setSlide(0);
-    setSize("M");
+    setSize(null);
+    setSizeError(false);
+    setShareFeedback("");
     trackRef.current?.scrollTo({ left: 0 });
   };
+  const isFavorite = product ? favorites.includes(product.id) : false;
 
   return (
     <section className="mt-6" aria-label="Conjuntos por cor">
@@ -478,20 +889,33 @@ function ConjuntosVariants({ products, onAdd }: { products: Product[]; onAdd: (i
               <p className="mt-3 text-xl font-black text-white">{formatPrice(product.priceCents)}</p>
               <p className="mt-1 text-xs font-semibold text-sky-300">Preço único dos conjuntos: ao alterar o preço de um conjunto no painel, todos os conjuntos passam a custar o mesmo valor.</p>
               <p className="text-sm text-[var(--dim)]">{product.name}{product.stock <= 0 ? " · Esgotado" : ` · ${product.stock} em estoque`}</p>
-              <div className="mt-3 flex gap-1.5" aria-label="Tamanho">
-                {SIZES.map((s) => (
-                  <button
-                    key={s} type="button" onClick={() => setSize(s)} aria-pressed={size === s}
-                    aria-label={`Tamanho ${s}`}
-                    className={`flex-1 rounded-lg py-2 text-sm font-bold ${size === s ? "bg-white text-black" : "border border-white/20 text-white"}`}
-                  >
-                    {s}
-                  </button>
-                ))}
+              <div className="mt-3 flex gap-2">
+                <button
+                  type="button" onClick={() => onToggleFavorite(product.id)}
+                  aria-pressed={isFavorite} aria-label={isFavorite ? "Remover dos favoritos" : "Adicionar aos favoritos"}
+                  className={`flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-sm font-bold ${isFavorite ? "border-red-500/50 bg-red-600/15 text-red-300" : "border-white/20 text-white"}`}
+                >
+                  <Heart size={16} fill={isFavorite ? "currentColor" : "none"} />
+                  {isFavorite ? "Favoritado" : "Favoritar"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void shareProductLink(product).then((msg) => { if (msg) setShareFeedback(msg); })}
+                  aria-label={`Compartilhar ${product.name}`}
+                  className="flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/20 px-3 py-2 text-sm font-bold text-white"
+                >
+                  <Share2 size={16} /> {shareFeedback || "Compartilhar"}
+                </button>
               </div>
+              <SizeSelector size={size} onPick={(s) => { setSize(s); setSizeError(false); }} showError={sizeError} label="Tamanho do conjunto" />
+              <SizeGuide />
               <button
                 type="button" disabled={soldOut}
-                onClick={() => onAdd(product.id, size)}
+                onClick={() => {
+                  if (!size) { setSizeError(true); return; }
+                  onView(product.slug);
+                  onAdd(product.id, size);
+                }}
                 className={`mt-3 w-full rounded-xl py-3 text-sm font-black uppercase tracking-wide ${soldOut ? "cursor-not-allowed bg-red-600/15 text-red-400" : "bg-[var(--accent)] text-white"}`}
               >
                 {soldOut ? "Esgotado" : "Adicionar à sacola"}
@@ -515,22 +939,38 @@ function ConjuntosVariants({ products, onAdd }: { products: Product[]; onAdd: (i
   );
 }
 
-function ProductCard({ product, onAdd }: { product: Product; onAdd: (id: number, size: Size) => void }) {
-  const [size, setSize] = useState<Size>("M");
+function ProductCard({ product, onAdd, isFavorite, onToggleFavorite, onView }: {
+  product: Product;
+  onAdd: (id: number, size: Size) => void;
+  isFavorite: boolean;
+  onToggleFavorite: () => void;
+  onView: () => void;
+}) {
+  const [size, setSize] = useState<Size | null>(null);
+  const [sizeError, setSizeError] = useState(false);
+  const [shareFeedback, setShareFeedback] = useState("");
   const soldOut = product.stock <= 0;
   const grayscale = product.slug.endsWith("cinza-preto") || product.slug.endsWith("preta-branca") || product.slug.endsWith("preto-cinza");
   return (
-    <article className="overflow-hidden rounded-3xl border border-white/10 bg-[#0d1220]/90">
+    <article id={`produto-${product.slug}`} className="overflow-hidden rounded-3xl border border-white/10 bg-[#0d1220]/90">
       <div className="relative">
         <img
           src={productImage(product)} alt={product.name} loading="lazy"
-          className={`aspect-[4/5] w-full object-cover ${soldOut ? "opacity-80" : ""} ${grayscale ? "saturate-[0.35]" : ""}`}
+          onClick={onView}
+          className={`aspect-[4/5] w-full cursor-pointer object-cover ${soldOut ? "opacity-80" : ""} ${grayscale ? "saturate-[0.35]" : ""}`}
         />
         {soldOut && (
           <span className="absolute left-3 top-3 -rotate-3 rounded-md bg-red-600 px-3 py-1 text-xs font-black uppercase tracking-widest text-white shadow-lg shadow-red-900/50">
             Esgotado
           </span>
         )}
+        <button
+          type="button" onClick={onToggleFavorite} aria-pressed={isFavorite}
+          aria-label={isFavorite ? `Remover ${product.name} dos favoritos` : `Adicionar ${product.name} aos favoritos`}
+          className="absolute right-3 top-3 rounded-full bg-black/60 p-2.5 text-white"
+        >
+          <Heart size={18} fill={isFavorite ? "#f87171" : "none"} className={isFavorite ? "text-red-400" : ""} />
+        </button>
         <span className="absolute bottom-3 left-3 rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-bold uppercase tracking-widest text-white">
           {product.category}
         </span>
@@ -539,23 +979,26 @@ function ProductCard({ product, onAdd }: { product: Product; onAdd: (id: number,
         <h3 className="font-bold leading-snug text-white">{product.name}</h3>
         <p className="mt-1 line-clamp-2 text-sm text-[var(--dim)]">{product.description}</p>
         <p className="mt-3 text-xl font-black text-white">{formatPrice(product.priceCents)}</p>
-        <div className="mt-3 flex gap-1.5" aria-label={`Tamanho de ${product.name}`}>
-          {SIZES.map((s) => (
-            <button
-              key={s} type="button" onClick={() => setSize(s)} aria-pressed={size === s}
-              aria-label={`Tamanho ${s}`}
-              className={`flex-1 rounded-lg py-2 text-sm font-bold ${size === s ? "bg-white text-black" : "border border-white/20 text-white"}`}
-            >
-              {s}
-            </button>
-          ))}
-        </div>
+        <SizeSelector size={size} onPick={(s) => { setSize(s); setSizeError(false); }} showError={sizeError} label={`Tamanho de ${product.name}`} />
+        <SizeGuide />
         <button
           type="button" disabled={soldOut}
-          onClick={() => onAdd(product.id, size)}
+          onClick={() => {
+            if (!size) { setSizeError(true); return; }
+            onView();
+            onAdd(product.id, size);
+          }}
           className={`mt-3 w-full rounded-xl py-3 text-sm font-black uppercase tracking-wide ${soldOut ? "cursor-not-allowed bg-red-600/15 text-red-400" : "bg-[var(--accent)] text-white"}`}
         >
           {soldOut ? "Esgotado" : "Adicionar à sacola"}
+        </button>
+        <button
+          type="button"
+          onClick={() => void shareProductLink(product).then((msg) => { if (msg) setShareFeedback(msg); })}
+          aria-label={`Compartilhar ${product.name}`}
+          className="mt-2 flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-white/20 py-2 text-sm font-bold text-white"
+        >
+          <Share2 size={16} /> {shareFeedback || "Compartilhar"}
         </button>
       </div>
     </article>
@@ -770,9 +1213,10 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   return <div><span className={labelCls}>{label}</span>{children}</div>;
 }
 
-function Checkout({ lines, totalCents, onBack, onDone }: {
+function Checkout({ lines, totalCents, settings, onBack, onDone }: {
   lines: { item: CartItem; product: Product }[];
   totalCents: number;
+  settings: StoreSettings;
   onBack: () => void;
   onDone: (code: string) => void;
 }) {
@@ -1250,6 +1694,15 @@ function Checkout({ lines, totalCents, onBack, onDone }: {
           <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-4 text-lg font-black text-white">
             <span>Total</span><span>{formatPrice(totalCents)}</span>
           </div>
+          <p className="mt-3 flex items-start gap-2 text-xs text-[var(--dim)]">
+            <Truck size={14} className="mt-0.5 shrink-0 text-sky-400" />
+            <span>
+              {settings.shippingNote || DEFAULT_SHIPPING_NOTE}
+              {settings.freeShippingAboveCents !== null && (
+                <> · Frete grátis em pedidos acima de {formatPrice(settings.freeShippingAboveCents)}</>
+              )}
+            </span>
+          </p>
           {error && <p role="alert" className="mt-3 whitespace-pre-wrap break-words rounded-xl bg-red-600/15 p-3 text-sm font-semibold text-red-300">{error}</p>}
           <button
             type="submit" disabled={submitting || lines.length === 0}
@@ -1598,6 +2051,108 @@ function Confirmation({ code, onBack }: { code: string; onBack: () => void }) {
   );
 }
 
+/** Configurações da loja no painel do dono (Instagram, aviso de frete, frete grátis). */
+function StoreSettingsPanel() {
+  const queryClient = useQueryClient();
+  const query = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => api.getSettings(),
+    retry: false,
+  });
+  const [instagram, setInstagram] = useState("");
+  const [shippingNote, setShippingNote] = useState("");
+  const [freeAbove, setFreeAbove] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [savedMsg, setSavedMsg] = useState("");
+  const [saveError, setSaveError] = useState("");
+
+  useEffect(() => {
+    if (query.data && !loaded) {
+      setInstagram(query.data.instagramHandle || DEFAULT_INSTAGRAM_HANDLE);
+      setShippingNote(query.data.shippingNote || DEFAULT_SHIPPING_NOTE);
+      setFreeAbove(
+        query.data.freeShippingAboveCents !== null
+          ? (query.data.freeShippingAboveCents / 100).toFixed(2).replace(".", ",")
+          : "",
+      );
+      setLoaded(true);
+    }
+  }, [query.data, loaded]);
+
+  const save = useMutation({
+    mutationFn: () =>
+      api.updateSettings({
+        instagramHandle: instagram.trim() || DEFAULT_INSTAGRAM_HANDLE,
+        shippingNote: shippingNote.trim() || DEFAULT_SHIPPING_NOTE,
+        freeShippingAboveCents: freeAbove.trim()
+          ? Math.round(Number(freeAbove.replace(/\./g, "").replace(",", ".")) * 100)
+          : null,
+      }),
+    onError: (e) => {
+      console.error("updateSettings falhou:", e);
+      setSaveError("Não foi possível salvar as configurações. O servidor pode ainda não ter essa função.");
+      setSavedMsg("");
+    },
+    onSuccess: () => {
+      setSaveError("");
+      setSavedMsg("Configurações salvas! A vitrine já mostra o novo aviso de frete e Instagram.");
+      void queryClient.invalidateQueries({ queryKey: ["settings"] });
+    },
+  });
+
+  return (
+    <section className="mt-6 rounded-3xl border border-white/10 bg-[#0d1220]/90 p-4" aria-label="Configurações da loja">
+      <h3 className="font-display text-xl italic text-white">CONFIGURAÇÕES DA LOJA</h3>
+      {query.isError && (
+        <p role="alert" className="mt-3 rounded-xl bg-amber-500/15 p-3 text-sm font-semibold text-amber-300">
+          Configurações ainda não disponíveis no servidor – serão ativadas no próximo deploy.
+          Preço e estoque abaixo continuam funcionando normalmente.
+        </p>
+      )}
+      {query.isPending && <p className="mt-3 text-sm text-[var(--dim)]">Carregando configurações…</p>}
+      {query.data && (
+        <>
+          <div className="mt-4 grid gap-3 sm:grid-cols-3">
+            <label className="text-sm font-bold text-white">
+              Instagram (@handle)
+              <input
+                aria-label="Instagram da loja" placeholder="@2kdostrampos7"
+                className={`${inputCls} mt-1 w-full`} value={instagram}
+                onChange={(e) => setInstagram(e.target.value)}
+              />
+            </label>
+            <label className="text-sm font-bold text-white">
+              Aviso de frete
+              <input
+                aria-label="Aviso de frete" placeholder="Frete calculado no checkout por CEP"
+                className={`${inputCls} mt-1 w-full`} value={shippingNote}
+                onChange={(e) => setShippingNote(e.target.value)}
+              />
+            </label>
+            <label className="text-sm font-bold text-white">
+              Frete grátis acima de (R$)
+              <input
+                aria-label="Frete grátis acima de, em reais" inputMode="decimal" placeholder="vazio = sem frete grátis"
+                className={`${inputCls} mt-1 w-full`} value={freeAbove}
+                onChange={(e) => setFreeAbove(e.target.value)}
+              />
+            </label>
+          </div>
+          <button
+            type="button" disabled={save.isPending}
+            onClick={() => save.mutate()}
+            className="mt-4 w-full rounded-xl bg-[var(--accent)] px-5 py-3 text-sm font-black uppercase text-white disabled:opacity-40 sm:w-auto"
+          >
+            {save.isPending ? "Salvando…" : "Salvar configurações"}
+          </button>
+          {savedMsg && <p role="status" className="mt-3 text-sm font-semibold text-emerald-300">{savedMsg}</p>}
+          {saveError && <p role="alert" className="mt-3 text-sm font-semibold text-red-300">{saveError}</p>}
+        </>
+      )}
+    </section>
+  );
+}
+
 function OwnerPanel({ products, onBack }: { products: Product[]; onBack: () => void }) {
   const queryClient = useQueryClient();
   const orders = useQuery({ queryKey: ["orders"], queryFn: () => api.listOrders() });
@@ -1622,6 +2177,7 @@ function OwnerPanel({ products, onBack }: { products: Product[]; onBack: () => v
         todos os conjuntos passam a custar o mesmo valor — o estoque continua separado por peça.
       </p>
       {notice && <p role="status" className="mt-4 rounded-xl bg-sky-400/10 p-3 text-sm font-semibold text-sky-300">{notice}</p>}
+      <StoreSettingsPanel />
       <div className="mt-6 space-y-3">
         {products.map((p) => {
           const draft = drafts[p.id] ?? { price: p.priceCents ? (p.priceCents / 100).toFixed(2).replace(".", ",") : "", stock: String(p.stock) };
