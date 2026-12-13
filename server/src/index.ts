@@ -415,18 +415,44 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
       });
       const qr = mp.point_of_interaction?.transaction_data?.qr_code_base64 || null;
       const copyPaste = mp.point_of_interaction?.transaction_data?.qr_code || null;
+      // Log da forma da resposta do Mercado Pago (sem PII): é o que
+      // permite diagnosticar no log do Render um Pix sem QR Code.
+      console.log(`Pix MP: order=${orderCode} mpId=${mp.id} status=${mp.status} qr=${qr ? qr.length : 0} copy=${copyPaste ? copyPaste.length : 0}`);
       // A contagem de 5 min só começa quando QR + copia-e-cola aparecem:
       // reinicia o prazo aqui, na hora que o Mercado Pago devolve o QR.
       const qrExpiresAt = Date.now() + PAYMENT_TIMEOUT_MS;
-      await db.update(orders).set({ mpPaymentId: String(mp.id), paymentStatus: mp.status, paymentDetail: mp.status_detail || null, pixQrBase64: qr, pixCopyPaste: copyPaste, paymentExpiresAt: qrExpiresAt }).where(eq(orders.id, order.id));
-      if (mp.status === "approved") {
+      // Pix sem QR Code nem copia e cola: o cliente não tem como pagar —
+      // não deixa a tela girando para sempre. Tenta uma releitura do
+      // pagamento (o MP às vezes preenche o QR na leitura); se continuar
+      // sem QR, recusa o pedido com detalhe claro e devolve o estoque.
+      let finalQr = qr, finalCopy = copyPaste, finalStatus = mp.status;
+      if (input.payment.method === "pix" && !qr && !copyPaste && (mp.status === "pending" || mp.status === "in_process")) {
+        try {
+          const reread = await getPayment(mp.id);
+          finalQr = reread.point_of_interaction?.transaction_data?.qr_code_base64 || null;
+          finalCopy = reread.point_of_interaction?.transaction_data?.qr_code || null;
+          finalStatus = reread.status;
+          console.log(`Pix MP releitura: order=${orderCode} status=${finalStatus} qr=${finalQr ? finalQr.length : 0} copy=${finalCopy ? finalCopy.length : 0}`);
+        } catch (e) { console.error(`Pix MP releitura falhou (order=${orderCode}):`, e); }
+        if (!finalQr && !finalCopy) {
+          try { await cancelPayment(mp.id); } catch (e) { console.error(`Pix MP cancelamento após QR ausente falhou (order=${orderCode}):`, e); }
+          const detail = "Mercado Pago não devolveu o QR Code do Pix.";
+          await db.update(orders).set({ mpPaymentId: String(mp.id), paymentStatus: "rejected", status: "pagamento_recusado", paymentDetail: detail }).where(eq(orders.id, order.id));
+          await returnStock(order.id);
+          return json({ code: orderCode, paymentStatus: "rejected", pixQrBase64: null, pixCopyPaste: null, expiresAt: qrExpiresAt, friendlyError: "O Pix não foi aprovado. Tente de novo no Pix, ou pague com cartão." });
+        }
+      }
+      // A contagem de 5 min só começa quando QR + copia-e-cola aparecem:
+      // reinicia o prazo aqui, na hora que o Mercado Pago devolve o QR.
+      await db.update(orders).set({ mpPaymentId: String(mp.id), paymentStatus: finalStatus, paymentDetail: mp.status_detail || null, pixQrBase64: finalQr, pixCopyPaste: finalCopy, paymentExpiresAt: qrExpiresAt }).where(eq(orders.id, order.id));
+      if (finalStatus === "approved") {
         await db.update(orders).set({ status: "pago" }).where(eq(orders.id, order.id));
         const [fresh] = await db.select().from(orders).where(eq(orders.id, order.id));
         if (fresh) await notifyApproved(fresh);
       } else {
         void pollPayment(order.id, mp.id, qrExpiresAt);
       }
-      return json({ code: orderCode, paymentStatus: mp.status, pixQrBase64: qr, pixCopyPaste: copyPaste, expiresAt: qrExpiresAt, friendlyError: mp.status === "rejected" ? friendlyError(mp.status_detail || "rejected", input.payment.method) : null });
+      return json({ code: orderCode, paymentStatus: finalStatus, pixQrBase64: finalQr, pixCopyPaste: finalCopy, expiresAt: qrExpiresAt, friendlyError: finalStatus === "rejected" ? friendlyError(mp.status_detail || "rejected", input.payment.method) : null });
     } catch (e: any) {
       const detail = e?.body ? `${e.body.message || ""} ${JSON.stringify(e.body.cause || [])}`.trim() : String(e?.message || e);
       await db.update(orders).set({ paymentStatus: "rejected", status: "pagamento_recusado", paymentDetail: detail.slice(0, 4000) }).where(eq(orders.id, order.id));
@@ -552,7 +578,6 @@ try {
   // Coluna da devolução idempotente (migração 0011): ADD COLUMN falha se
   // já existir, por isso o try/catch — é esperado no segundo boot.
   try { await db.run(sql`ALTER TABLE orders ADD COLUMN stock_returned_at INTEGER`); } catch {}
-  await db.run(sql`CREATE UNIQUE INDEX IF NOT EXISTS restock_alerts_slug_email ON restock_alerts (product_slug, email)`);
 } catch (e) {
   console.error("Falha ao garantir tabelas principais:", e);
 }
@@ -650,6 +675,10 @@ try {
 // se não existir, para o endpoint público notifyRestock funcionar.
 try {
   await db.run(sql`CREATE TABLE IF NOT EXISTS restock_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, product_slug TEXT NOT NULL, email TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)`);
+  // Índice único DEPOIS da tabela existir (antes ficava no bloco de
+  // boot das tabelas principais, antes da tabela ser criada, e falhava
+  // em banco novo — o dedupe do "Avise-me" nunca era aplicado).
+  await db.run(sql`CREATE UNIQUE INDEX IF NOT EXISTS restock_alerts_slug_email ON restock_alerts (product_slug, email)`);
 } catch (e) {
   console.error("Falha ao garantir restock_alerts:", e);
 }
