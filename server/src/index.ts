@@ -9,9 +9,10 @@ import { asc, desc, eq } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "./db";
-import { orderItems, orders, products, restockAlerts, storeSettings } from "./schema";
+import { customerSessions, customers, emailVerifications, orderItems, orders, products, restockAlerts, storeSettings } from "./schema";
 import { cancelPayment, createPayment, getPayment } from "./mercadopago";
-import { confirmationEmailHtml, resolveFrom, sendConfirmationEmail } from "./email";
+import { confirmationEmailHtml, resolveFrom, sendConfirmationEmail, sendVerificationCodeEmail } from "./email";
+import { CODE_MAX_ATTEMPTS, CODE_MAX_PER_HOUR, CODE_TTL_MS, SESSION_TTL_MS, VERIFICATION_TOKEN_TTL_MS, clearFailedLogins, hashPassword, loginBlocked, newCode, newToken, recordFailedLogin, sha256, verifyCode, verifyPassword } from "./auth";
 import { calcFreight, DEFAULT_FREIGHT_RATE_CENTS_PER_KM, DEFAULT_PREMIUM_RATE_CENTS_PER_KM, DEFAULT_STANDARD_RATE_CENTS_PER_KM, ORIGIN_CEP, type DeliveryOptionId } from "./freight";
 
 const PORT = Number(process.env.PORT || 3000);
@@ -226,6 +227,105 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
     // onConflictDoNothing fazem o segundo pedido do mesmo e-mail para
     // a mesma peça virar no-op, sem duplicar a lista do dono.
     await db.insert(restockAlerts).values({ productSlug, email: email.trim().toLowerCase(), phone: (phone || "").trim(), createdAt: Date.now() }).onConflictDoNothing({ target: [restockAlerts.productSlug, restockAlerts.email] });
+    return json({ ok: true });
+  },
+  // ---- Contas de clientes (cadastro com confirmação por e-mail) ----
+  // 1) requestVerificationCode: gera um código de 6 dígitos e envia por
+  //    e-mail (Resend). O código expira em 10 min; no máximo 5 códigos
+  //    por e-mail por hora. Devolve { sent } — false quando o Resend
+  //    recusa (ex.: domínio ainda não verificado), para o frontend
+  //    avisar o cliente em vez de fingir que o e-mail saiu.
+  async requestVerificationCode(_req, body) {
+    const { email } = z.object({ email: z.string().email().max(200) }).parse(body);
+    const normalized = email.trim().toLowerCase();
+    const [existing] = await db.select().from(customers).where(eq(customers.email, normalized));
+    if (existing) return bad("Já existe uma conta com este e-mail — faça login.", 400);
+    const hourAgo = Date.now() - 60 * 60 * 1000;
+    const recent: any = await db.run(sql`SELECT COUNT(*) AS n FROM email_verifications WHERE email = ${normalized} AND created_at > ${hourAgo}`);
+    const count = Number(recent?.rows?.[0]?.n ?? 0);
+    if (count >= CODE_MAX_PER_HOUR) return bad("Muitos códigos enviados para este e-mail. Aguarde 1 hora e tente de novo.", 429);
+    const code = newCode();
+    await db.insert(emailVerifications).values({ email: normalized, codeHash: sha256(code), attempts: 0, expiresAt: Date.now() + CODE_TTL_MS, createdAt: Date.now() });
+    const result = await sendVerificationCodeEmail(normalized, code);
+    return json({ ok: true, sent: result.sent, detail: result.sent ? undefined : result.detail });
+  },
+  // 2) verifyEmailCode: confere o código (máx. 5 tentativas por código).
+  //    Certo: marca verificado e devolve um token de verificação (uso
+  //    único, 15 min) que autoriza o cadastro em register.
+  async verifyEmailCode(_req, body) {
+    const { email, code } = z.object({ email: z.string().email().max(200), code: z.string().trim().regex(/^\d{6}$/, "O código tem 6 dígitos.") }).parse(body);
+    const normalized = email.trim().toLowerCase();
+    const [row] = await db.select().from(emailVerifications).where(eq(emailVerifications.email, normalized)).orderBy(desc(emailVerifications.createdAt)).limit(1);
+    if (!row || row.verifiedAt) return bad("Código expirado ou não encontrado. Peça um novo código.", 400);
+    if (row.expiresAt < Date.now()) return bad("Código expirado. Peça um novo código.", 400);
+    if (row.attempts >= CODE_MAX_ATTEMPTS) return bad("Muitas tentativas com este código. Peça um novo código.", 400);
+    if (!verifyCode(code, row.codeHash)) {
+      await db.update(emailVerifications).set({ attempts: row.attempts + 1 }).where(eq(emailVerifications.id, row.id));
+      const left = CODE_MAX_ATTEMPTS - row.attempts - 1;
+      return bad(left > 0 ? `Código incorreto. Você ainda tem ${left} ${left === 1 ? "tentativa" : "tentativas"}.` : "Código incorreto. Peça um novo código.", 400);
+    }
+    const token = newToken(24);
+    await db.update(emailVerifications).set({ verifiedAt: Date.now(), tokenHash: sha256(token) }).where(eq(emailVerifications.id, row.id));
+    return json({ ok: true, verificationToken: token });
+  },
+  // 3) register: cria a conta — SÓ com token de verificação válido
+  //    (e-mail confirmado há no máximo 15 min). Senha com hash scrypt.
+  async register(_req, body) {
+    const input = z.object({
+      name: z.string().trim().min(2).max(120),
+      email: z.string().email().max(200),
+      phone: z.string().refine((v) => { const d = v.replace(/\D/g, ""); return d.length >= 10 && d.length <= 11; }, "Telefone deve ter 10 ou 11 dígitos."),
+      password: z.string().min(6).max(128),
+      verificationToken: z.string().min(1),
+    }).parse(body);
+    const normalized = input.email.trim().toLowerCase();
+    const [row] = await db.select().from(emailVerifications).where(eq(emailVerifications.email, normalized)).orderBy(desc(emailVerifications.createdAt)).limit(1);
+    const tokenOk = !!row?.verifiedAt && !!row?.tokenHash && row.tokenHash === sha256(input.verificationToken) && Date.now() - row.verifiedAt < VERIFICATION_TOKEN_TTL_MS;
+    if (!tokenOk) return bad("Confirme o código enviado para o seu e-mail antes de criar a conta.", 400);
+    const [existing] = await db.select().from(customers).where(eq(customers.email, normalized));
+    if (existing) return bad("Já existe uma conta com este e-mail — faça login.", 400);
+    const now = Date.now();
+    const [customer] = await db.insert(customers).values({
+      name: input.name.trim(), email: normalized, phone: input.phone.replace(/\D/g, ""),
+      passwordHash: hashPassword(input.password), emailVerifiedAt: now, createdAt: now,
+    }).returning();
+    // Token de verificação é de uso único: apaga as verificações do e-mail.
+    await db.delete(emailVerifications).where(eq(emailVerifications.email, normalized));
+    const token = newToken();
+    await db.insert(customerSessions).values({ customerId: customer.id, tokenHash: sha256(token), expiresAt: now + SESSION_TTL_MS, createdAt: now });
+    return json({ ok: true, token, customer: { id: customer.id, name: customer.name, email: customer.email, phone: customer.phone } });
+  },
+  // Login: e-mail + senha. Conta sem e-mail confirmado não entra (não
+  // há como criar uma sem confirmar, mas a trava fica aqui também).
+  async login(_req, body) {
+    const { email, password } = z.object({ email: z.string().email().max(200), password: z.string().min(1).max(128) }).parse(body);
+    const normalized = email.trim().toLowerCase();
+    if (loginBlocked(normalized)) return bad("Muitas tentativas de login. Aguarde 15 minutos e tente de novo.", 429);
+    const [customer] = await db.select().from(customers).where(eq(customers.email, normalized));
+    if (!customer || !customer.emailVerifiedAt || !verifyPassword(password, customer.passwordHash)) {
+      recordFailedLogin(normalized);
+      return bad("E-mail ou senha incorretos.", 401);
+    }
+    clearFailedLogins(normalized);
+    const now = Date.now();
+    const token = newToken();
+    await db.insert(customerSessions).values({ customerId: customer.id, tokenHash: sha256(token), expiresAt: now + SESSION_TTL_MS, createdAt: now });
+    return json({ ok: true, token, customer: { id: customer.id, name: customer.name, email: customer.email, phone: customer.phone } });
+  },
+  // getMe: valida a sessão e devolve os dados públicos da conta.
+  // O token vai no corpo (o cliente REST não manda Authorization).
+  async getMe(_req, body) {
+    const { token } = z.object({ token: z.string().min(1) }).parse(body);
+    const [session] = await db.select().from(customerSessions).where(eq(customerSessions.tokenHash, sha256(token)));
+    if (!session || session.expiresAt < Date.now()) return bad("Sessão expirada. Faça login de novo.", 401);
+    const [customer] = await db.select().from(customers).where(eq(customers.id, session.customerId));
+    if (!customer) return bad("Conta não encontrada.", 404);
+    return json({ ok: true, customer: { id: customer.id, name: customer.name, email: customer.email, phone: customer.phone } });
+  },
+  // logout: apaga a sessão (revoga o token).
+  async logout(_req, body) {
+    const { token } = z.object({ token: z.string().min(1) }).parse(body);
+    await db.delete(customerSessions).where(eq(customerSessions.tokenHash, sha256(token)));
     return json({ ok: true });
   },
   async getSettings() {
@@ -668,6 +768,19 @@ try {
   await db.run(sql`UPDATE products SET category = 'Casacos' WHERE category = 'Blusas'`);
 } catch (e) {
   console.error("Falha ao mover Blusas para Casacos:", e);
+}
+
+// Contas de clientes (migração 0016): criadas na subida se não
+// existirem, para os endpoints de cadastro/login funcionarem no banco
+// ao vivo sem migração manual. Senhas só como hash; códigos só como
+// SHA-256; sessões só como SHA-256 do token.
+try {
+  await db.run(sql`CREATE TABLE IF NOT EXISTS customers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, phone TEXT NOT NULL, password_hash TEXT NOT NULL, email_verified_at INTEGER, created_at INTEGER NOT NULL)`);
+  await db.run(sql`CREATE TABLE IF NOT EXISTS email_verifications (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL, code_hash TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, verified_at INTEGER, token_hash TEXT, created_at INTEGER NOT NULL)`);
+  await db.run(sql`CREATE TABLE IF NOT EXISTS customer_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER NOT NULL, token_hash TEXT NOT NULL UNIQUE, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)`);
+  await db.run(sql`CREATE INDEX IF NOT EXISTS email_verifications_email_idx ON email_verifications (email)`);
+} catch (e) {
+  console.error("Falha ao garantir tabelas de contas de clientes:", e);
 }
 
 // Tabela do "Avise-me quando voltar" (migração 0008): criada na subida
