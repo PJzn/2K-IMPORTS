@@ -1,36 +1,24 @@
-// Frete da 2K Imports — a partir do CEP de origem 20770-240, nº 281.
-// (O Lima primeiro informou "2770-240" — 7 dígitos — e o código usou
-// 27700-240 (Vassouras, RJ) como fallback. Em 2026-12-13 ele corrigiu:
-// o CEP certo é 20770-240 — ViaCEP: Rua José Bonifácio, Todos os Santos,
-// Rio de Janeiro, RJ. A origem agora é geocodificada pelo bairro
-// (Todos os Santos: -22.894563, -43.285060, Nominatim, 2026-12-13).
-// Se nem o bairro geocodificar, usa Cascadura, RJ como fallback e
-// registra no log — nunca quebra o checkout por causa da origem.)
-//
-// Duas opções de entrega (o cliente escolhe no checkout):
-// 1. Entrega Padrão (tradicional): R$ 1,30/km, até 15 dias.
-// 2. Entrega Premium (expressa): R$ 1,70/km, até 9 dias.
-//
-// MÉTODO (documentado com honestidade — não é distância rodoviária exata):
-// 1. ViaCEP resolve o CEP de destino (bairro, cidade, UF).
-// 2. Nominatim (OpenStreetMap, gratuito, sem chave) geocodifica o destino:
-//    tenta bairro+cidade+UF e usa o resultado só se estiver a até 50 km do
-//    centro da cidade (protege contra homônimos, ex.: "Centro" de SP que o
-//    Nominatim devolve longe do centro); senão usa o centro da cidade.
-// 3. Distância em linha reta (haversine) entre origem e destino, vezes
-//    fator de estrada 1,3 — estradas nunca são retas — para aproximar a
-//    distância rodoviária. A distância é usada EXATA, com metros (km com
-//    decimais, sem arredondar para km inteiro): frete = distância_km ×
-//    tarifa, arredondado só no final, para centavos.
-// 4. Sem valor mínimo aqui: o frete grátis (se o dono configurar um valor
-//    mínimo no painel) é aplicado por cima, em calcFreight, e o frete é
-//    recalculado no servidor em createOrder — o valor do frontend nunca
-//    é confiado. Sem nome de empresa inventado: a entrega é apresentada
-//    só como "Frete" / "Entrega Padrão" / "Entrega Premium".
+// Frete da 2K Imports — duas zonas, decididas pela UF do CEP de destino
+// (ViaCEP). A origem fica só no servidor, no Rio de Janeiro — o CEP, a
+// rua e o número da casa do dono NUNCA aparecem na vitrine, no checkout,
+// no painel nem nas respostas da API.
+// 1. Destino no RJ: por km — Padrão R$ 1,30/km (até 15 dias) ou Premium
+//    R$ 1,70/km (até 9 dias), distância exata com metros (linha reta x 1,3).
+// 2. Destino fora do RJ (qualquer outra UF): frete FIXO de R$ 30,00 nas
+//    duas opções (Padrão até 15 dias / Premium até 9 dias).
+// MÉTODO RJ (documentado com honestidade — não é distância rodoviária exata):
+// ViaCEP resolve o CEP de destino; Nominatim geocodifica o destino
+// (bairro só se estiver a até 50 km do centro da cidade, senão o centro);
+// distância em linha reta (haversine) entre origem e destino, vezes
+// fator de estrada 1,3. A distância é usada EXATA, com metros (km com
+// decimais), frete = distância_km x tarifa, arredondado só no final.
+// Sem nome de empresa inventado: só "Frete" / "Entrega Padrão" / "Entrega Premium".
+// Frete grátis (se o dono configurar um valor mínimo no painel) é aplicado
+// por cima, em calcFreight, e o frete é recalculado no servidor em
+// createOrder — o valor do frontend nunca é confiado.
 // Cache em memória por CEP (ViaCEP + Nominatim são lentos e têm limite).
 export const ORIGIN_CEP = "20770240"; // corrigido pelo Lima em 2026-12-13 (era 27700-240, Vassouras)
-export const ORIGIN_NUMBER = "281";
-export const ORIGIN_LABEL = "CEP 20770-240, nº 281";
+export const ORIGIN_LABEL = "Rio de Janeiro/RJ"; // rótulo interno genérico — nunca exposto ao cliente
 export const ROAD_FACTOR = 1.3;
 // Fallback se a origem não geocodificar: Cascadura, RJ (localização
 // antiga da loja). Só é usado em último caso e fica registrado no log.
@@ -52,22 +40,24 @@ export interface FreightOption {
   detail: string;
   rateCentsPerKm: number;
   days: number;
-  distanceKm: number; // distância aproximada exata (linha reta × 1,3), em km com decimais
+  distanceKm: number; // RJ: distância aproximada exata (linha reta × 1,3), em km com decimais; fora do RJ: 0 (frete fixo)
   freightCents: number;
+  flatRate: boolean; // true = frete fixo de R$ 30,00 (fora do RJ), sem cálculo por km
 }
+
+export const FLAT_FREIGHT_OUTSIDE_RJ_CENTS = 3000; // R$ 30,00 fixo fora do RJ, nas duas opções
 
 export interface FreightQuote {
   cep: string;
   city: string;
   state: string;
   district: string;
+  zone: "RJ" | "fora-RJ"; // decidido pela UF do CEP de destino
   distanceKm: number;
-  rateCentsPerKm: number; // tarifa da opção padrão (compatibilidade)
+  rateCentsPerKm: number; // tarifa da opção padrão (compatibilidade; 0 quando frete fixo)
   freightCents: number; // frete da opção padrão (compatibilidade)
   freeShipping: boolean;
   freeShippingThresholdCents: number | null;
-  originCep: string;
-  originLabel: string;
   options: FreightOption[];
 }
 
@@ -196,9 +186,9 @@ async function geocode(query: string): Promise<{ lat: number; lon: number } | nu
   return pos;
 }
 
-// Origem: resolve o CEP 20770-240 via ViaCEP (bairro/cidade/UF) e
-// geocodifica o BAIRRO primeiro (Todos os Santos, RJ — mais preciso
-// que o centro da cidade), caindo para a cidade se o bairro falhar.
+// Origem (interna, RJ): resolve o CEP de origem via ViaCEP e
+// geocodifica o BAIRRO primeiro (mais preciso que o centro da cidade),
+// caindo para a cidade se o bairro falhar.
 // Resolvido uma vez por processo e cacheado — o checkout não pode
 // pagar 2 chamadas externas a cada CEP digitado.
 // Se falhar tudo, usa o fallback (Cascadura) e registra no log.
@@ -219,10 +209,10 @@ export function resolveOrigin(): Promise<{ lat: number; lon: number; label: stri
           // Bairro primeiro (ex.: Todos os Santos, Rio de Janeiro, RJ).
           if (district) {
             const dPos = await geocode(`${district}, ${city}, ${state}, Brasil`);
-            if (dPos) return { ...dPos, label: `${district}, ${city}/${state} (${ORIGIN_LABEL})` };
+            if (dPos) return { ...dPos, label: `${district}, ${city}/${state}` };
           }
           const pos = await geocode(`${city}, ${state}, Brasil`);
-          if (pos) return { ...pos, label: `${city}/${state} (${ORIGIN_LABEL})` };
+          if (pos) return { ...pos, label: `${city}/${state}` };
         }
         console.error(`Frete: não foi possível geocodificar a origem ${ORIGIN_LABEL}; usando fallback ${FALLBACK_ORIGIN.label}.`);
       } catch (e) {
@@ -257,6 +247,25 @@ export async function calcFreight(
   const district = String(via.bairro || "").trim();
   if (!city || !state) throw new Error("Não foi possível identificar a cidade deste CEP.");
 
+  // FORA DO RJ: frete fixo de R$ 30,00 nas duas opções — sem geocodificar
+  // nem calcular distância (é o que deixa o frete para longe viável).
+  const threshold0 = opts.freeShippingThresholdCents ?? null;
+  const free0 = threshold0 !== null && threshold0 > 0 && (opts.subtotalCents ?? 0) >= threshold0;
+  if (state !== "RJ") {
+    const options: FreightOption[] = DELIVERY_OPTIONS.map((o) => ({
+      id: o.id, label: o.label, detail: o.detail,
+      rateCentsPerKm: 0, days: o.days, distanceKm: 0,
+      freightCents: free0 ? 0 : FLAT_FREIGHT_OUTSIDE_RJ_CENTS, flatRate: true,
+    }));
+    const quote: FreightQuote = {
+      cep, city, state, district, zone: "fora-RJ",
+      distanceKm: 0, rateCentsPerKm: 0, freightCents: options[0].freightCents,
+      freeShipping: free0, freeShippingThresholdCents: threshold0, options,
+    };
+    cache.set(cacheKey, { quote, at: Date.now() });
+    return quote;
+  }
+
   // Centro da cidade primeiro; bairro só se estiver perto do centro
   // (evita homônimos do Nominatim, ex.: "Centro" fora da cidade).
   const cityPos = await geocode(`${city}, ${state}, Brasil`);
@@ -286,16 +295,16 @@ export async function calcFreight(
     days: o.days,
     distanceKm: Math.round(distanceKm * 100) / 100,
     freightCents: freeShipping ? 0 : Math.round(distanceKm * (o.id === "padrao" ? standardRate : premiumRate)),
+    flatRate: false,
   }));
   const standard = options.find((o) => o.id === "padrao")!;
 
   const quote: FreightQuote = {
-    cep, city, state, district,
+    cep, city, state, district, zone: "RJ",
     distanceKm: standard.distanceKm,
     rateCentsPerKm: standard.rateCentsPerKm,
     freightCents: standard.freightCents,
     freeShipping, freeShippingThresholdCents: threshold,
-    originCep: ORIGIN_CEP, originLabel: origin.label,
     options,
   };
   cache.set(cacheKey, { quote, at: Date.now() });
