@@ -1,10 +1,10 @@
-// Aplica as migrações drizzle/0002 a 0005 no banco configurado
+// Aplica as migrações drizzle/0002 a 0009 no banco configurado
 // (Turso via DATABASE_URL). A 0001/0002 é baseline destrutiva
 // (cria e apaga tabelas entries); não a reaplique sobre dados existentes.
 import { readFileSync, readdirSync } from "node:fs";
 import { client } from "./db";
 
-const files = readdirSync("drizzle").filter((f) => /^000[2-8]_.*\.sql$/.test(f)).sort();
+const files = readdirSync("drizzle").filter((f) => /^000[2-9]_.*\.sql$/.test(f)).sort();
 for (const f of files) {
   // Remove comentários de linha (que podem conter ";") antes de executar.
   const sql = readFileSync(`drizzle/${f}`, "utf8")
