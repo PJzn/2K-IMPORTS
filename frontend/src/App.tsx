@@ -2,9 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 ArrowLeft, BadgeCheck, Bell, Clock, CreditCard, Heart, Landmark, Loader2, Lock, Mail, MessageCircle, Minus, Pause, Play, Plus,
-Instagram, QrCode, Ruler, Search, Share2, ShieldCheck, ShoppingBag, Star, Trash2, Truck, Wrench, X,
+Instagram, LogOut, QrCode, Ruler, Search, Share2, ShieldCheck, ShoppingBag, Star, Trash2, Truck, User, Wrench, X,
 } from "lucide-react";
-import { api, type DeliveryOptionId, type FreightQuote, type Product, type StoreSettings } from "./api";
+import { api, getCustomerToken, saveCustomerToken, type Customer, type DeliveryOptionId, type FreightQuote, type Product, type StoreSettings } from "./api";
 import conjuntoImg from "./assets/conjunto.webp";
 import blusaImg from "./assets/blusa.webp";
 import calcaImg from "./assets/calca.webp";
@@ -109,6 +109,10 @@ const FAVORITES_KEY = "imports-favorites";
 const RECENT_KEY = "imports-recent";
 const DEFAULT_SHIPPING_NOTE = "Frete calculado no checkout pelo seu CEP. Enviado do RJ: no Rio de Janeiro, Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias). Fora do RJ, frete fixo de R$ 30,00 nas duas opções.";
 const DEFAULT_INSTAGRAM_HANDLE = "@2kimports_reserva"; // o dono pode trocar no painel da loja
+/** E-mail de contato da loja (exibido no rodapé e na seção de contato).
+    Não há CNPJ ainda — por isso nenhum CNPJ é exibido. Também não há
+    telefone nem endereço expostos: só Instagram e e-mail. */
+const STORE_EMAIL = "loja@2kimports.com";
 const DEFAULT_SETTINGS: StoreSettings = {
   instagramHandle: DEFAULT_INSTAGRAM_HANDLE,
   shippingNote: DEFAULT_SHIPPING_NOTE,
@@ -328,12 +332,185 @@ function MaintenanceScreen({ instagramHandle, onOwnerAccess }: {
         >
           Instagram @{handle}
         </a>
+        <a
+          href={`mailto:${STORE_EMAIL}`}
+          className="mt-3 inline-flex items-center gap-2 rounded-full border border-white/25 px-5 py-3 text-sm font-bold text-white transition hover:border-sky-400 hover:text-sky-300"
+        >
+          <Mail size={16} /> {STORE_EMAIL}
+        </a>
         <button
           type="button" onClick={onOwnerAccess}
           className="mt-10 text-xs font-semibold text-sky-300/60 underline underline-offset-4 transition hover:text-sky-300"
         >
           Acesso do dono / Painel
         </button>
+      </div>
+    </div>
+  );
+}
+
+/** Conta do cliente (criar conta / login).
+    Cadastro em 2 passos: 1) nome, e-mail, telefone e senha -> o servidor
+    envia um código de 6 dígitos para o e-mail; 2) o cliente digita o
+    código -> o servidor confirma e cria a conta. Sem código confirmado,
+    não há conta. Login com e-mail + senha; a sessão fica guardada no
+    navegador (token) e é validada no servidor a cada abertura. */
+function AccountModal({ open, onClose, customer, onLogin, onLogout }: {
+  open: boolean;
+  onClose: () => void;
+  customer: Customer | null;
+  onLogin: (customer: Customer, token: string) => void;
+  onLogout: () => void;
+}) {
+  const [mode, setMode] = useState<"login" | "register">("login");
+  const [step, setStep] = useState<"dados" | "codigo">("dados");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!open) return null;
+  const switchMode = (m: "login" | "register") => { setMode(m); setStep("dados"); setError(""); setInfo(""); };
+  const sendCode = async () => {
+    setError(""); setInfo("");
+    if (name.trim().length < 2) { setError("Informe seu nome completo."); return; }
+    if (!isValidEmail(email)) { setError("Informe um e-mail válido."); return; }
+    if (onlyDigits(phone).length < 10) { setError("Informe um telefone com DDD (10 ou 11 dígitos)."); return; }
+    if (password.length < 6) { setError("A senha precisa ter pelo menos 6 caracteres."); return; }
+    setBusy(true);
+    try {
+      const res = await api.requestVerificationCode(email.trim().toLowerCase());
+      if (res.sent) {
+        setStep("codigo");
+        setInfo(`Enviamos um código de 6 dígitos para ${email.trim().toLowerCase()}. Ele expira em 10 minutos.`);
+      } else {
+        // O Resend recusou o envio (ex.: domínio ainda não verificado):
+        // o código não chegaria — avisa em vez de fingir que enviou.
+        setError("Não foi possível enviar o código por e-mail agora. Tente de novo em alguns minutos ou fale com a loja pelo Instagram.");
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não foi possível enviar o código.");
+    } finally { setBusy(false); }
+  };
+  const confirmAndRegister = async () => {
+    setError(""); setInfo("");
+    if (!/^\d{6}$/.test(code.trim())) { setError("O código tem 6 dígitos."); return; }
+    setBusy(true);
+    try {
+      const verified = await api.verifyEmailCode(email.trim().toLowerCase(), code.trim());
+      const res = await api.register({
+        name: name.trim(), email: email.trim().toLowerCase(),
+        phone: onlyDigits(phone), password, verificationToken: verified.verificationToken,
+      });
+      saveCustomerToken(res.token);
+      onLogin(res.customer, res.token);
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não foi possível criar a conta.");
+    } finally { setBusy(false); }
+  };
+  const doLogin = async () => {
+    setError(""); setInfo("");
+    if (!isValidEmail(email)) { setError("Informe um e-mail válido."); return; }
+    if (!password) { setError("Informe sua senha."); return; }
+    setBusy(true);
+    try {
+      const res = await api.login(email.trim().toLowerCase(), password);
+      saveCustomerToken(res.token);
+      onLogin(res.customer, res.token);
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não foi possível entrar.");
+    } finally { setBusy(false); }
+  };
+  const doLogout = async () => {
+    const token = getCustomerToken();
+    if (token) { try { await api.logout(token); } catch { /* sessão já inválida */ } }
+    saveCustomerToken(null);
+    onLogout();
+    onClose();
+  };
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-label="Minha conta" onClick={onClose}>
+      <div className="w-full max-w-md rounded-3xl border border-white/15 bg-[#0d1220] p-6 text-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="font-display text-2xl italic">Minha conta</h2>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              {customer ? "Você está logado na 2K Imports." : mode === "login" ? "Entre com seu e-mail e senha." : "Crie sua conta — confirmamos seu e-mail com um código."}
+            </p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Fechar" className="rounded-full border border-white/20 p-2 text-white"><X size={18} /></button>
+        </div>
+        {customer ? (
+          <div className="mt-5">
+            <p className="rounded-2xl bg-white/5 p-4 text-sm leading-relaxed">
+              <span className="block text-base font-black">{customer.name}</span>
+              <span className="block text-[var(--dim)]">{customer.email}</span>
+              <span className="block text-[var(--dim)]">{maskPhone(customer.phone)}</span>
+            </p>
+            <p className="mt-3 text-sm text-[var(--dim)]">Seus dados já vêm preenchidos no checkout.</p>
+            <button type="button" onClick={doLogout} className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl border border-white/20 px-4 py-3 text-sm font-bold text-white transition hover:border-red-400 hover:text-red-300">
+              <LogOut size={18} /> Sair da conta
+            </button>
+          </div>
+        ) : mode === "login" ? (
+          <div className="mt-5 flex flex-col gap-3">
+            <label className="text-sm font-bold">E-mail
+              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="voce@email.com" autoComplete="email" className={`${inputCls} mt-1 w-full`} />
+            </label>
+            <label className="text-sm font-bold">Senha
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Sua senha" autoComplete="current-password" className={`${inputCls} mt-1 w-full`} />
+            </label>
+            {error && <p className="text-sm font-semibold text-red-400">{error}</p>}
+            <button type="button" onClick={doLogin} disabled={busy} className="mt-1 rounded-2xl bg-[var(--accent)] px-4 py-3 text-sm font-black uppercase tracking-wide text-white disabled:opacity-50">
+              {busy ? "Entrando…" : "Entrar"}
+            </button>
+            <button type="button" onClick={() => switchMode("register")} className="text-sm font-semibold text-sky-300 hover:underline">
+              Ainda não tem conta? Criar conta
+            </button>
+          </div>
+        ) : step === "dados" ? (
+          <div className="mt-5 flex flex-col gap-3">
+            <label className="text-sm font-bold">Nome completo
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Seu nome" autoComplete="name" className={`${inputCls} mt-1 w-full`} />
+            </label>
+            <label className="text-sm font-bold">E-mail
+              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="voce@email.com" autoComplete="email" className={`${inputCls} mt-1 w-full`} />
+            </label>
+            <label className="text-sm font-bold">Telefone (com DDD)
+              <input value={maskPhone(phone)} onChange={(e) => setPhone(e.target.value)} placeholder="(21) 99999-9999" autoComplete="tel" inputMode="tel" className={`${inputCls} mt-1 w-full`} />
+            </label>
+            <label className="text-sm font-bold">Senha (mín. 6 caracteres)
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Crie uma senha" autoComplete="new-password" className={`${inputCls} mt-1 w-full`} />
+            </label>
+            {error && <p className="text-sm font-semibold text-red-400">{error}</p>}
+            <button type="button" onClick={sendCode} disabled={busy} className="mt-1 rounded-2xl bg-[var(--accent)] px-4 py-3 text-sm font-black uppercase tracking-wide text-white disabled:opacity-50">
+              {busy ? "Enviando…" : "Enviar código por e-mail"}
+            </button>
+            <button type="button" onClick={() => switchMode("login")} className="text-sm font-semibold text-sky-300 hover:underline">
+              Já tem conta? Entrar
+            </button>
+          </div>
+        ) : (
+          <div className="mt-5 flex flex-col gap-3">
+            {info && <p className="rounded-2xl bg-sky-400/10 p-3 text-sm text-sky-200">{info}</p>}
+            <label className="text-sm font-bold">Código de 6 dígitos
+              <input value={code} onChange={(e) => setCode(onlyDigits(e.target.value).slice(0, 6))} placeholder="000000" inputMode="numeric" autoComplete="one-time-code" className={`${inputCls} mt-1 w-full text-center text-2xl font-black tracking-[0.5em]`} />
+            </label>
+            <p className="text-xs text-[var(--dim)]">O código expira em 10 minutos e só vale para este cadastro.</p>
+            {error && <p className="text-sm font-semibold text-red-400">{error}</p>}
+            <button type="button" onClick={confirmAndRegister} disabled={busy} className="mt-1 rounded-2xl bg-[var(--accent)] px-4 py-3 text-sm font-black uppercase tracking-wide text-white disabled:opacity-50">
+              {busy ? "Confirmando…" : "Confirmar código e criar conta"}
+            </button>
+            <button type="button" onClick={() => { setStep("dados"); setError(""); setInfo(""); }} className="text-sm font-semibold text-sky-300 hover:underline">
+              Voltar e corrigir os dados
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -355,6 +532,16 @@ export function App() {
     return null;
   });
   const [view, setView] = useState<View>(() => (orderCode ? "confirmacao" : "loja"));
+  // Conta do cliente: sessão restaurada do token guardado no navegador.
+  const [customer, setCustomer] = useState<Customer | null>(null);
+  const [accountOpen, setAccountOpen] = useState(false);
+  useEffect(() => {
+    const token = getCustomerToken();
+    if (!token) return;
+    void api.getMe(token)
+      .then((res) => setCustomer(res.customer))
+      .catch(() => saveCustomerToken(null));
+  }, []);
   // QR Code Pix que veio na resposta do createOrder (quando o Mercado
   // Pago devolveu): a confirmação mostra ele na hora, sem esperar o
   // polling. Limpo ao voltar para a loja.
@@ -591,6 +778,9 @@ export function App() {
                 Painel
               </button>
             )}
+            <button type="button" onClick={() => setAccountOpen(true)} aria-label={customer ? `Minha conta, ${customer.name}` : "Entrar ou criar conta"} className="flex items-center gap-1.5 rounded-full border border-white/20 px-3 py-2 text-[13px] font-semibold text-white sm:text-sm">
+              <User size={16} /> {customer ? customer.name.split(" ")[0] : "Entrar"}
+            </button>
             <button type="button" onClick={() => setView("checkout")} className="hidden rounded-full border border-white/20 px-3 py-2 text-sm font-semibold text-white sm:block">
               Checkout
             </button>
@@ -608,6 +798,11 @@ export function App() {
           </nav>
         </div>
       </header>
+
+      <AccountModal
+        open={accountOpen} onClose={() => setAccountOpen(false)} customer={customer}
+        onLogin={(c) => setCustomer(c)} onLogout={() => setCustomer(null)}
+      />
 
       <main className="relative z-10 mx-auto max-w-6xl px-4 pb-24">
         {view === "loja" && (
@@ -790,6 +985,29 @@ export function App() {
 
             <HelpSections instagramHandle={settings.instagramHandle || DEFAULT_INSTAGRAM_HANDLE} />
 
+            {/* Contato visível: Instagram e e-mail da loja. Sem telefone,
+                endereço nem CNPJ expostos (a loja ainda não tem CNPJ). */}
+            <section id="contato" aria-label="Contato da loja" className="mt-12 scroll-mt-24 rounded-3xl border border-sky-400/30 bg-gradient-to-r from-sky-500/15 via-[#0d1220] to-fuchsia-500/10 p-5 sm:p-6">
+              <h2 className="text-xs font-black uppercase tracking-[0.25em] text-sky-400">Fale com a gente</h2>
+              <p className="mt-2 text-base font-semibold text-white">Dúvida sobre um pedido, troca ou tamanho? Chama a loja:</p>
+              <div className="mt-4 flex flex-wrap gap-3">
+                <a
+                  href={`https://instagram.com/${(settings.instagramHandle || DEFAULT_INSTAGRAM_HANDLE).replace(/^@/, "")}`}
+                  target="_blank" rel="noreferrer"
+                  className="inline-flex items-center gap-2 rounded-2xl bg-white px-5 py-3 text-sm font-black uppercase tracking-wide text-black transition hover:bg-sky-200"
+                >
+                  <Instagram size={18} /> Instagram {settings.instagramHandle || DEFAULT_INSTAGRAM_HANDLE}
+                </a>
+                <a
+                  href={`mailto:${STORE_EMAIL}`}
+                  className="inline-flex items-center gap-2 rounded-2xl border border-white/25 px-5 py-3 text-sm font-black uppercase tracking-wide text-white transition hover:border-sky-400 hover:text-sky-300"
+                >
+                  <Mail size={18} /> {STORE_EMAIL}
+                </a>
+              </div>
+              <p className="mt-3 text-sm text-[var(--dim)]">Respondemos pelo Instagram e por e-mail. Enviado do RJ — sem atendimento por telefone.</p>
+            </section>
+
             <footer className="mt-16 border-t border-white/10 pt-8 text-sm text-[var(--dim)]">
               <div className="grid gap-8 sm:grid-cols-3">
                 <div>
@@ -813,7 +1031,13 @@ export function App() {
                     href={`https://instagram.com/${(settings.instagramHandle || DEFAULT_INSTAGRAM_HANDLE).replace(/^@/, "")}`}
                     target="_blank" rel="noreferrer" className="mt-3 inline-flex items-center gap-2 rounded-full border border-white/20 px-4 py-2.5 font-bold text-white transition hover:border-sky-400 hover:text-sky-300"
                   >
-                    Instagram {settings.instagramHandle || DEFAULT_INSTAGRAM_HANDLE}
+                    <Instagram size={16} /> Instagram {settings.instagramHandle || DEFAULT_INSTAGRAM_HANDLE}
+                  </a>
+                  <a
+                    href={`mailto:${STORE_EMAIL}`}
+                    className="mt-2 flex w-fit items-center gap-2 rounded-full border border-white/20 px-4 py-2.5 font-bold text-white transition hover:border-sky-400 hover:text-sky-300"
+                  >
+                    <Mail size={16} /> {STORE_EMAIL}
                   </a>
                   <p className="mt-3">Pix, crédito em até 12x e débito — direto no checkout da loja.</p>
                 </div>
@@ -825,7 +1049,7 @@ export function App() {
 
         {view === "checkout" && (
           <Checkout
-            lines={cartLines} totalCents={cartTotal} settings={settings}
+            lines={cartLines} totalCents={cartTotal} settings={settings} customer={customer}
             onBack={() => setView("loja")}
             onDone={(code, email, pix) => {
               setOrderCode(code);
@@ -1900,10 +2124,12 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   return <div><span className={labelCls}>{label}</span>{children}</div>;
 }
 
-function Checkout({ lines, totalCents, settings, onBack, onDone }: {
+function Checkout({ lines, totalCents, settings, customer, onBack, onDone }: {
   lines: { item: CartItem; product: Product }[];
   totalCents: number;
   settings: StoreSettings;
+  // Cliente logado: nome, e-mail e telefone já vêm preenchidos.
+  customer?: Customer | null;
   onBack: () => void;
   // onDone recebe também o QR Code Pix da resposta do createOrder
   // (quando o Mercado Pago devolveu), para a tela de confirmação
@@ -1918,6 +2144,17 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
   });
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  // Cliente logado: preenche nome, e-mail e telefone da conta (só os
+  // campos ainda vazios — o que o cliente já digitou não é apagado).
+  useEffect(() => {
+    if (!customer) return;
+    setForm((f) => ({
+      ...f,
+      name: f.name || customer.name,
+      email: f.email || customer.email,
+      phone: f.phone || maskPhone(customer.phone),
+    }));
+  }, [customer]);
   const [stateName, setStateName] = useState("");
   const [cepStatus, setCepStatus] = useState<"idle" | "loading" | "found" | "notfound" | "error">("idle");
   const cepAbort = useRef<AbortController | null>(null);
