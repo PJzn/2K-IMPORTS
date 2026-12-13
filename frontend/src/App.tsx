@@ -357,6 +357,10 @@ export function App() {
     return null;
   });
   const [view, setView] = useState<View>(() => (orderCode ? "confirmacao" : "loja"));
+  // QR Code Pix que veio na resposta do createOrder (quando o Mercado
+  // Pago devolveu): a confirmação mostra ele na hora, sem esperar o
+  // polling. Limpo ao voltar para a loja.
+  const [initialPix, setInitialPix] = useState<{ qr: string; copyPaste: string } | null>(null);
   const [category, setCategory] = useState<(typeof CATEGORIES)[number]>("Tudo");
   // Link #produto-<slug>: abre a categoria da peça e rola até ela.
   const [deepLinkSlug] = useState<string | null>(() => {
@@ -791,8 +795,9 @@ export function App() {
           <Checkout
             lines={cartLines} totalCents={cartTotal} settings={settings}
             onBack={() => setView("loja")}
-            onDone={(code, email) => {
+            onDone={(code, email, pix) => {
               setOrderCode(code);
+              setInitialPix(pix ?? null);
               try {
                 localStorage.setItem("imports-active-order", JSON.stringify({ code, savedAt: Date.now() }));
                 if (email) localStorage.setItem(`imports-order-email-${code}`, email);
@@ -805,9 +810,10 @@ export function App() {
         {view === "confirmacao" && orderCode && (
           <Confirmation
             code={orderCode}
+            initialPix={initialPix}
             onBack={() => {
               try { localStorage.removeItem("imports-active-order"); } catch { /* ok */ }
-              setOrderCode(null); setView("loja");
+              setOrderCode(null); setInitialPix(null); setView("loja");
             }}
           />
         )}
@@ -1866,7 +1872,10 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
   totalCents: number;
   settings: StoreSettings;
   onBack: () => void;
-  onDone: (code: string, email?: string) => void;
+  // onDone recebe também o QR Code Pix da resposta do createOrder
+  // (quando o Mercado Pago devolveu), para a tela de confirmação
+  // mostrar o QR na hora, sem depender só do polling do pedido.
+  onDone: (code: string, email?: string, pix?: { qr: string; copyPaste: string } | null) => void;
 }) {
   const [method, setMethod] = useState<PayMethod>("pix");
   const [form, setForm] = useState({
@@ -2073,7 +2082,21 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
   const createOrder = useMutation({
     mutationFn: (args: Parameters<typeof api.createOrder>[0]) => api.createOrder(args),
     onError: (e) => { console.error("createOrder falhou:", e); setError(friendlyCheckoutError(e)); setSubmitting(false); },
-    onSuccess: (data) => onDone(data.code, form.email),
+    onSuccess: (data) => {
+      // Pagamento já recusado pelo Mercado Pago: não abre a tela de
+      // "aguardando" — mostra o erro no checkout, sem criar limbo.
+      if (data.paymentStatus === "rejected") {
+        setError(data.friendlyError || "Pagamento não aprovado. Tente de novo no Pix, ou pague com cartão.");
+        setSubmitting(false);
+        return;
+      }
+      // QR Code Pix veio na resposta do createOrder: repassa para a
+      // confirmação mostrar na hora (o polling continua como reforço).
+      const pix = data.pixQrBase64 || data.pixCopyPaste
+        ? { qr: data.pixQrBase64 ?? "", copyPaste: data.pixCopyPaste ?? "" }
+        : null;
+      onDone(data.code, form.email, pix);
+    },
   });
 
   async function submit(event: React.FormEvent) {
@@ -2484,7 +2507,7 @@ function Countdown({ remainingMs }: { remainingMs: number }) {
 
 const PAYMENT_WINDOW_MS = 5 * 60 * 1000;
 
-function Confirmation({ code, onBack }: { code: string; onBack: () => void }) {
+function Confirmation({ code, onBack, initialPix }: { code: string; onBack: () => void; initialPix?: { qr: string; copyPaste: string } | null }) {
   const queryClient = useQueryClient();
   // E-mail usado no pedido (guardado no checkout): é a prova que o
   // servidor exige para cancelar/expirar sem o token do dono.
@@ -2496,7 +2519,15 @@ function Confirmation({ code, onBack }: { code: string; onBack: () => void }) {
   // QR Code e copia e cola travados assim que aparecem pela primeira vez:
   // nenhuma oscilação do polling (erro de rede, dado momentaneamente vazio)
   // consegue tirar o QR Code da tela enquanto o pagamento aguarda.
-  const [pixLatch, setPixLatch] = useState<{ qr: string; copyPaste: string; totalCents: number } | null>(null);
+  // initialPix: o QR que veio na resposta do createOrder — já começa
+  // travado, sem depender do primeiro polling.
+  const [pixLatch, setPixLatch] = useState<{ qr: string; copyPaste: string; totalCents: number } | null>(() =>
+    initialPix && (initialPix.qr || initialPix.copyPaste) ? { qr: initialPix.qr, copyPaste: initialPix.copyPaste, totalCents: 0 } : null,
+  );
+  // QR Code não apareceu: depois de 45s sem QR, mostra erro com saída
+  // (verificar de novo / cancelar) em vez de girar para sempre.
+  const [qrTimedOut, setQrTimedOut] = useState(false);
+  const [qrRetry, setQrRetry] = useState(0);
   // Pix: instante em que o QR Code e o copia e cola apareceram nesta tela.
   // É daí que a contagem de 5 minutos corre — nunca da criação do pedido
   // nem do tempo de geração do QR Code.
@@ -2525,17 +2556,27 @@ function Confirmation({ code, onBack }: { code: string; onBack: () => void }) {
   const status = order?.paymentStatus ?? "processando";
   const isPix = order?.paymentMethod === "pix" || pixLatch !== null;
   // QR Code e copia e cola prontos para aparecer na tela (dado atual do
-  // polling ou o que já foi travado na primeira exibição).
+  // polling ou o que já foi travado na primeira exibição). Basta UM dos
+  // dois: se o Mercado Pago devolver só a imagem ou só o código, mostra
+  // o que veio — antes, exigir os dois travava a tela se um faltasse.
   const pixQr = order?.pixQrBase64 ?? pixLatch?.qr;
   const pixCopyPaste = order?.pixCopyPaste ?? pixLatch?.copyPaste;
-  const pixReady = Boolean(isPix && pixQr && pixCopyPaste);
+  const pixReady = Boolean(isPix && (pixQr || pixCopyPaste));
   const waiting = status !== "approved" && status !== "rejected" && status !== "cancelled";
 
   useEffect(() => {
-    if (order?.paymentMethod === "pix" && order.pixQrBase64 && order.pixCopyPaste && !pixLatch) {
-      setPixLatch({ qr: order.pixQrBase64, copyPaste: order.pixCopyPaste, totalCents: order.totalCents });
+    if (order?.paymentMethod === "pix" && (order.pixQrBase64 || order.pixCopyPaste) && !pixLatch) {
+      setPixLatch({ qr: order.pixQrBase64 ?? "", copyPaste: order.pixCopyPaste ?? "", totalCents: order.totalCents });
     }
   }, [order, pixLatch]);
+
+  // QR Code não apareceu em 45s: marca o timeout (a tela mostra o erro
+  // com saída). Limpa se o QR chegar depois.
+  useEffect(() => {
+    if (!isPix || pixReady) { setQrTimedOut(false); return; }
+    const t = window.setTimeout(() => setQrTimedOut(true), 45000);
+    return () => window.clearTimeout(t);
+  }, [isPix, pixReady, qrRetry]);
 
   // Primeira exibição do QR Code + copia e cola: marca o início da
   // contagem (guardado para recarregar a página não reiniciar o prazo).
@@ -2750,32 +2791,47 @@ function Confirmation({ code, onBack }: { code: string; onBack: () => void }) {
         </>
       ) : (
         <>
-          {pixReady && pixQr && pixCopyPaste ? (
+          {pixReady ? (
             // QR Code fixo na própria tela de confirmação — não é uma aba
             // nem um modal, então nada consegue fechá-lo sozinho. Ele fica
             // aqui, estável, até aprovar ou os 5 minutos acabarem.
+            // Imagem e copia e cola são independentes: mostra o que veio
+            // (se o Mercado Pago devolver só um dos dois, o outro some
+            // sem travar a tela).
             <div className="rounded-3xl border border-white/15 bg-[#0a0f1c] p-6">
               <h2 className="font-display text-3xl italic text-white">PAGUE COM <span className="text-sky-400">PIX</span></h2>
               <p className="mt-2 text-[var(--dim)]">
                 Pedido <strong className="text-white">{code}</strong> · {formatPrice(order?.totalCents ?? pixLatch?.totalCents ?? 0)}
               </p>
+              {order && typeof order.freightCents === "number" && order.freightCents > 0 && (
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  Produtos {formatPrice(order.totalCents - order.freightCents)} + Frete {formatPrice(order.freightCents)}
+                  {order.deliveryOption === "premium" ? " (Entrega Premium, até 9 dias)" : " (Entrega Padrão, até 15 dias)"} · já incluído no total.
+                </p>
+              )}
               <div className="mt-5">
                 <p className="text-xs font-black uppercase tracking-[0.25em] text-[var(--dim)]">Tempo para pagar</p>
                 <div className="mt-1"><Countdown remainingMs={remainingMs} /></div>
               </div>
-              <div className="mx-auto mt-5 w-fit max-w-full rounded-3xl bg-white p-4">
-                <img src={`data:image/png;base64,${pixQr}`} alt="QR Code Pix do pedido" className="h-56 w-56 max-w-full" />
-              </div>
+              {pixQr && (
+                <div className="mx-auto mt-5 w-fit max-w-full rounded-3xl bg-white p-4">
+                  <img src={`data:image/png;base64,${pixQr}`} alt="QR Code Pix do pedido" className="h-56 w-56 max-w-full" />
+                </div>
+              )}
               <p className="mt-4 text-sm text-[var(--dim)]">Escaneie com o app do seu banco ou copie o código Pix.</p>
-              <p className="mt-3 break-all rounded-xl bg-white/5 p-3 text-left text-xs leading-relaxed text-[var(--dim)]">
-                {pixCopyPaste}
-              </p>
-              <button
-                type="button" onClick={copyPix}
-                className="mt-3 w-full rounded-2xl bg-[var(--accent)] py-3.5 font-black uppercase tracking-wide text-white"
-              >
-                {copied ? "Código copiado!" : "Copiar código Pix"}
-              </button>
+              {pixCopyPaste && (
+                <>
+                  <p className="mt-3 break-all rounded-xl bg-white/5 p-3 text-left text-xs leading-relaxed text-[var(--dim)]">
+                    {pixCopyPaste}
+                  </p>
+                  <button
+                    type="button" onClick={copyPix}
+                    className="mt-3 w-full rounded-2xl bg-[var(--accent)] py-3.5 font-black uppercase tracking-wide text-white"
+                  >
+                    {copied ? "Código copiado!" : "Copiar código Pix"}
+                  </button>
+                </>
+              )}
               <p className="mt-4 flex items-start justify-center gap-2 text-xs text-[var(--dim)]">
                 <Clock size={14} className="mt-0.5 shrink-0 text-sky-400" />
                 Este QR Code fica aberto aqui até o pagamento ser confirmado ou os 5 minutos acabarem.
@@ -2805,6 +2861,36 @@ function Confirmation({ code, onBack }: { code: string; onBack: () => void }) {
                     A contagem regressiva de <strong className="text-white">5 minutos</strong> só começa quando o
                     QR Code e o código copia e cola aparecerem aqui. Antes disso, nada conta e nada fecha.
                   </p>
+                  {order && typeof order.freightCents === "number" && order.freightCents > 0 && (
+                    <p className="mx-auto mt-2 max-w-sm text-sm text-[var(--dim)]">
+                      Total {formatPrice(order.totalCents)} = Produtos {formatPrice(order.totalCents - order.freightCents)} + Frete {formatPrice(order.freightCents)}
+                      {order.deliveryOption === "premium" ? " (Entrega Premium, até 9 dias)" : " (Entrega Padrão, até 15 dias)"} — o frete já está incluído no valor a pagar.
+                    </p>
+                  )}
+                  {qrTimedOut && (
+                    <div className="mx-auto mt-6 max-w-sm rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-left">
+                      <p className="font-bold text-white">O QR Code não apareceu</p>
+                      <p className="mt-1 text-sm text-[var(--dim)]">
+                        O Mercado Pago não devolveu o QR Code deste pedido. Nenhum valor foi cobrado.
+                        Tente verificar de novo ou cancele e refaça o pedido.
+                      </p>
+                      <div className="mt-3 grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => { setQrTimedOut(false); setQrRetry((r) => r + 1); void query.refetch(); }}
+                          className="rounded-xl bg-[var(--accent)] py-3 text-sm font-black uppercase tracking-wide text-white"
+                        >
+                          Verificar de novo
+                        </button>
+                        <button
+                          type="button" onClick={() => setConfirmingCancel(true)}
+                          className="rounded-xl border border-white/25 py-3 text-sm font-black uppercase tracking-wide text-white"
+                        >
+                          Cancelar pedido
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   <div className="mx-auto max-w-sm">{cancelButton}</div>
                 </>
               ) : (
