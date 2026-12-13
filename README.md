@@ -128,3 +128,31 @@ bun run db:seed      # grava os 8 produtos (só o conjunto azul/preto
    pagamento do próprio dono para si mesmo já foi recusado pelo
    antifraude (`cc_rejected_high_risk`); isso não é erro do site.
 5. Botão "Cancelar compra" no Pix: produto volta ao estoque.
+
+## Frete por CEP (duas opções)
+
+- Origem: CEP 27700-240, nº 281 (o Lima informou "2770-240" — 7
+  dígitos; o CEP normalizado é 27700-240. Atenção: o ViaCEP não
+  conhece 27700-240, só o prefixo da cidade, 27700-000 = Vassouras,
+  RJ — por isso a origem é geocodificada pela cidade. Se o CEP de
+  origem estiver errado, corrigir `ORIGIN_CEP` em
+  `server/src/freight.ts`).
+- Entrega Padrão (tradicional): R$ 1,30/km, até 15 dias.
+- Entrega Premium (expressa): R$ 1,70/km, até 9 dias.
+- Método (`server/src/freight.ts`): ViaCEP resolve o CEP de destino,
+  Nominatim (OpenStreetMap, grátis, sem chave) geocodifica o destino
+  (bairro só se estiver a até 50 km do centro da cidade, senão o
+  centro), distância em linha reta (haversine) × 1,3 (fator de
+  estrada) para aproximar a distância rodoviária. Não é distância
+  rodoviária exata — a distância é usada com metros (km com decimais,
+  sem arredondar para km inteiro) e o frete = distância × tarifa,
+  arredondado só no final, para centavos.
+- O cliente escolhe a opção no checkout; o total = produtos + frete
+  da opção escolhida. O frete é recalculado no servidor em
+  `createOrder` a partir do CEP — o valor do frontend nunca é
+  confiado. As taxas (R$/km) são editáveis no painel do dono; a
+  origem aparece como informação, não editável.
+- Exemplos (distância aproximada, linha reta × 1,3): Méier/RJ
+  87,4 km → Padrão R$ 113,58 / Premium R$ 148,53; Sé/SP 439,2 km →
+  R$ 570,98 / R$ 746,67; Manaus/AM 3.611 km → R$ 4.694,26 /
+  R$ 6.138,65. Frete para longe fica muito caro a R$ 1,30/km.

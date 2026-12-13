@@ -12,6 +12,7 @@ import { db } from "./db";
 import { orderItems, orders, products, restockAlerts, storeSettings } from "./schema";
 import { cancelPayment, createPayment, getPayment } from "./mercadopago";
 import { confirmationEmailHtml, resolveFrom, sendConfirmationEmail } from "./email";
+import { calcFreight, DEFAULT_FREIGHT_RATE_CENTS_PER_KM, DEFAULT_PREMIUM_RATE_CENTS_PER_KM, DEFAULT_STANDARD_RATE_CENTS_PER_KM, ORIGIN_CEP, ORIGIN_LABEL, type DeliveryOptionId } from "./freight";
 
 const PORT = Number(process.env.PORT || 3000);
 const PAYMENT_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutos
@@ -20,7 +21,7 @@ const isOwner = (req: Request) =>
   (req.headers.get("x-admin-token") || "") === (process.env.ADMIN_TOKEN || "") &&
   !!process.env.ADMIN_TOKEN;
 
-const FREIGHT_NOTE = "Entrega para todo o Brasil — o valor do frete é combinado após o pedido, sem cobrança no checkout.";
+const FREIGHT_NOTE = "Frete calculado no checkout por CEP: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias), a partir do CEP 27700-240, nº 281.";
 
 // CPF: 11 dígitos, rejeita todos iguais e valida os 2 dígitos verificadores.
 function isValidCpf(raw: string): boolean {
@@ -67,6 +68,10 @@ const createOrderSchema = z.object({
     street: z.string(), number: z.string(), complement: z.string().optional(), district: z.string(), city: z.string(), state: z.string().length(2),
   }),
   payment: z.object({ method: z.enum(["pix", "credit", "debit"]), cardToken: z.string().optional(), paymentMethodId: z.string().optional(), issuerId: z.string().optional(), installments: z.number().int().min(1).max(12).default(1) }),
+  // Entrega escolhida pelo cliente no checkout: "padrao" (R$ 1,30/km,
+  // até 15 dias) ou "premium" (R$ 1,70/km, até 9 dias). O servidor
+  // recalcula o frete com essa opção — o frontend só escolhe.
+  delivery: z.object({ option: z.enum(["padrao", "premium"]) }).optional().default({ option: "padrao" }),
 });
 
 // Devolução de estoque idempotente: o carimbo stock_returned_at (coluna
@@ -225,13 +230,32 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
   },
   async getSettings() {
     const [s] = await db.select().from(storeSettings).where(eq(storeSettings.id, 1));
-    return json({ instagramHandle: s?.instagramHandle ?? "@2kimports_reserva", shippingNote: s?.shippingNote ?? FREIGHT_NOTE, freeShippingThresholdCents: s?.freeShippingThresholdCents ?? null });
+    return json({ instagramHandle: s?.instagramHandle ?? "@2kimports_reserva", shippingNote: s?.shippingNote ?? FREIGHT_NOTE, freeShippingThresholdCents: s?.freeShippingThresholdCents ?? null, freightRateCentsPerKm: s?.freightRateCentsPerKm ?? DEFAULT_FREIGHT_RATE_CENTS_PER_KM, standardRateCentsPerKm: s?.standardRateCentsPerKm ?? DEFAULT_STANDARD_RATE_CENTS_PER_KM, premiumRateCentsPerKm: s?.premiumRateCentsPerKm ?? DEFAULT_PREMIUM_RATE_CENTS_PER_KM, originCep: s?.originCep ?? "27700-240", freightOrigin: ORIGIN_LABEL });
   },
   async updateSettings(req, body) {
     if (!isOwner(req)) return bad("Só o dono pode alterar as configurações.", 403);
-    const input = z.object({ instagramHandle: z.string().max(60).optional(), shippingNote: z.string().max(300).optional(), freeShippingThresholdCents: z.number().int().min(0).max(100000000).nullable().optional() }).parse(body);
+    const input = z.object({ instagramHandle: z.string().max(60).optional(), shippingNote: z.string().max(300).optional(), freeShippingThresholdCents: z.number().int().min(0).max(100000000).nullable().optional(), freightRateCentsPerKm: z.number().int().min(0).max(10000).optional(), standardRateCentsPerKm: z.number().int().min(0).max(10000).optional(), premiumRateCentsPerKm: z.number().int().min(0).max(10000).optional() }).parse(body);
     await db.insert(storeSettings).values({ id: 1, ...input }).onConflictDoUpdate({ target: storeSettings.id, set: input });
     return json({ ok: true });
+  },
+  // Frete por CEP: público (o checkout consulta ao digitar o CEP).
+  // ViaCEP + Nominatim + R$ 1,30/km (Padrão, até 15 dias) ou R$ 1,70/km
+  // (Premium, até 9 dias) a partir do CEP 27700-240, nº 281 — ver
+  // freight.ts para o método (linha reta × 1,3, distância exata).
+  async calcFreight(_req, body) {
+    const { cep, subtotalCents } = z.object({ cep: z.string(), subtotalCents: z.number().int().min(0).max(100000000).optional().default(0) }).parse(body);
+    const [s] = await db.select().from(storeSettings).where(eq(storeSettings.id, 1));
+    try {
+      const quote = await calcFreight(cep, {
+        standardRateCentsPerKm: s?.standardRateCentsPerKm ?? s?.freightRateCentsPerKm ?? DEFAULT_STANDARD_RATE_CENTS_PER_KM,
+        premiumRateCentsPerKm: s?.premiumRateCentsPerKm ?? DEFAULT_PREMIUM_RATE_CENTS_PER_KM,
+        subtotalCents,
+        freeShippingThresholdCents: s?.freeShippingThresholdCents ?? null,
+      });
+      return json(quote);
+    } catch (e: any) {
+      return bad(e?.message || "Não foi possível calcular o frete para esse CEP.", 400);
+    }
   },
   async getOrderStatus(_req, body) {
     const { code: c } = z.object({ code: z.string() }).parse(body);
@@ -263,6 +287,8 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
     return json({
       code: cur.code, status: cur.status, paymentStatus: cur.paymentStatus,
       totalCents: cur.totalCents,
+      freightCents: cur.freightCents ?? 0, distanceKm: cur.distanceKm ?? 0,
+      deliveryOption: cur.deliveryOption ?? "padrao",
       items: items.map((i) => ({ name: i.name, size: i.size, qty: i.qty, unitPriceCents: i.unitPriceCents })),
       paymentExpiresAt: cur.paymentExpiresAt,
       // QR Code / copia e cola só enquanto o Pix aguarda pagamento.
@@ -294,6 +320,29 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
       if (qty > p.stock)
         return bad(`Só ${p.stock} ${p.stock === 1 ? "unidade" : "unidades"} em estoque de "${p.name}" — ajuste a quantidade na sacola.`, 400);
     }
+    // FRETE — calculado AQUI no servidor, a partir do CEP do pedido
+    // (Padrão R$ 1,30/km até 15 dias, ou Premium R$ 1,70/km até 9 dias,
+    // a partir do CEP 27700-240, nº 281 — ver freight.ts). O valor que
+    // o frontend mostra é só uma prévia: o total cobrado é produtos +
+    // frete recalculado com a opção escolhida, nunca o valor enviado
+    // pelo cliente. Se o frete não puder ser calculado, o pedido nem
+    // é criado — melhor recusar aqui do que cobrar errado.
+    const [settings] = await db.select().from(storeSettings).where(eq(storeSettings.id, 1));
+    const deliveryOption: DeliveryOptionId = input.delivery?.option ?? "padrao";
+    let quote;
+    try {
+      quote = await calcFreight(input.address.cep, {
+        standardRateCentsPerKm: settings?.standardRateCentsPerKm ?? settings?.freightRateCentsPerKm ?? DEFAULT_STANDARD_RATE_CENTS_PER_KM,
+        premiumRateCentsPerKm: settings?.premiumRateCentsPerKm ?? DEFAULT_PREMIUM_RATE_CENTS_PER_KM,
+        subtotalCents: total,
+        freeShippingThresholdCents: settings?.freeShippingThresholdCents ?? null,
+      });
+    } catch (e: any) {
+      return bad(e?.message || "Não foi possível calcular o frete para esse CEP.", 400);
+    }
+    const chosen = quote.options.find((o) => o.id === deliveryOption) ?? quote.options[0];
+    const freightCents = chosen.freightCents;
+    total += freightCents;
     // Reserva ATÔMICA do estoque, ANTES de criar pedido/pagamento:
     // um único UPDATE condicional (stock = stock - qty WHERE stock >= qty)
     // só baixa se ainda houver estoque naquele instante, então dois
@@ -317,7 +366,7 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
       const expiresAt = Date.now() + PAYMENT_TIMEOUT_MS;
       [order] = await db.insert(orders).values({
         code: orderCode, status: "aguardando_pagamento", paymentMethod: input.payment.method,
-        paymentStatus: "processando", totalCents: total,
+        paymentStatus: "processando", totalCents: total, freightCents, distanceKm: quote.distanceKm, deliveryOption,
         customerName: input.customer.name, customerEmail: input.customer.email,
         customerPhone: input.customer.phone, customerCpf: input.customer.cpf.replace(/\D/g, ""),
         cep: input.address.cep, street: input.address.street, number: input.address.number,
@@ -475,7 +524,14 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
 // posterior completa o catálogo; se já existir, nada muda.
 try {
   await db.run(sql`CREATE TABLE IF NOT EXISTS products (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', price_cents INTEGER NOT NULL DEFAULT 0, stock INTEGER NOT NULL DEFAULT 0, image_key TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0)`);
-  await db.run(sql`CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'aguardando_pagamento', payment_method TEXT, payment_status TEXT NOT NULL DEFAULT 'processando', payment_detail TEXT, mp_payment_id TEXT, pix_qr_base64 TEXT, pix_copy_paste TEXT, total_cents INTEGER NOT NULL, customer_name TEXT NOT NULL, customer_email TEXT NOT NULL, customer_phone TEXT NOT NULL, customer_cpf TEXT NOT NULL, cep TEXT NOT NULL, street TEXT NOT NULL, number TEXT NOT NULL, complement TEXT, district TEXT NOT NULL, city TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, payment_expires_at INTEGER, whatsapp_notified_at INTEGER, whatsapp_notice_detail TEXT, email_notified_at INTEGER, email_notice_detail TEXT, stock_returned_at INTEGER)`);
+  await db.run(sql`CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'aguardando_pagamento', payment_method TEXT, payment_status TEXT NOT NULL DEFAULT 'processando', payment_detail TEXT, mp_payment_id TEXT, pix_qr_base64 TEXT, pix_copy_paste TEXT, total_cents INTEGER NOT NULL, freight_cents INTEGER NOT NULL DEFAULT 0, distance_km REAL NOT NULL DEFAULT 0, delivery_option TEXT NOT NULL DEFAULT 'padrao', customer_name TEXT NOT NULL, customer_email TEXT NOT NULL, customer_phone TEXT NOT NULL, customer_cpf TEXT NOT NULL, cep TEXT NOT NULL, street TEXT NOT NULL, number TEXT NOT NULL, complement TEXT, district TEXT NOT NULL, city TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, payment_expires_at INTEGER, whatsapp_notified_at INTEGER, whatsapp_notice_detail TEXT, email_notified_at INTEGER, email_notice_detail TEXT, stock_returned_at INTEGER)`);
+  // Coluna da devolução idempotente (migração 0011): ADD COLUMN falha se
+  // já existir, por isso o try/catch — é esperado no segundo boot.
+  try { await db.run(sql`ALTER TABLE orders ADD COLUMN stock_returned_at INTEGER`); } catch {}
+  // Frete (migrações 0012/0013): colunas novas no banco ao vivo, sem migração manual.
+  try { await db.run(sql`ALTER TABLE orders ADD COLUMN freight_cents INTEGER NOT NULL DEFAULT 0`); } catch {}
+  try { await db.run(sql`ALTER TABLE orders ADD COLUMN distance_km REAL NOT NULL DEFAULT 0`); } catch {}
+  try { await db.run(sql`ALTER TABLE orders ADD COLUMN delivery_option TEXT NOT NULL DEFAULT 'padrao'`); } catch {}
   await db.run(sql`CREATE TABLE IF NOT EXISTS order_items (id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL, product_id INTEGER NOT NULL, name TEXT NOT NULL, size TEXT NOT NULL, qty INTEGER NOT NULL, unit_price_cents INTEGER NOT NULL)`);
   // Coluna da devolução idempotente (migração 0011): ADD COLUMN falha se
   // já existir, por isso o try/catch — é esperado no segundo boot.
@@ -486,14 +542,15 @@ try {
 }
 
 try {
-  await db.run(sql`CREATE TABLE IF NOT EXISTS store_settings (id INTEGER PRIMARY KEY, instagram_handle TEXT NOT NULL DEFAULT '@2kimports_reserva', shipping_note TEXT NOT NULL DEFAULT 'Entrega para todo o Brasil — o valor do frete é combinado após o pedido, sem cobrança no checkout.', free_shipping_threshold_cents INTEGER)`);
+  await db.run(sql`CREATE TABLE IF NOT EXISTS store_settings (id INTEGER PRIMARY KEY, instagram_handle TEXT NOT NULL DEFAULT '@2kimports_reserva', shipping_note TEXT NOT NULL DEFAULT 'Frete calculado no checkout por CEP: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias), a partir do CEP 27700-240, nº 281.', free_shipping_threshold_cents INTEGER, freight_rate_cents_per_km INTEGER NOT NULL DEFAULT 130, standard_rate_cents_per_km INTEGER NOT NULL DEFAULT 130, premium_rate_cents_per_km INTEGER NOT NULL DEFAULT 170, origin_cep TEXT NOT NULL DEFAULT '27700-240')`);
   await db.insert(storeSettings).values({ id: 1 }).onConflictDoNothing();
-  // Migração do handle antigo para o novo (só se ainda estiver o antigo,
-  // para não sobrescrever um handle que o dono troque depois no painel).
-  await db.run(sql`UPDATE store_settings SET instagram_handle = '@2kimports_reserva' WHERE id = 1 AND instagram_handle = '@2kdostrampos7'`);
-  // Aviso de frete honesto: o texto antigo prometia cálculo por CEP no
-  // checkout, que nunca existiu — troca só se ainda estiver o antigo.
-  await db.run(sql`UPDATE store_settings SET shipping_note = ${FREIGHT_NOTE} WHERE id = 1 AND shipping_note = 'Frete calculado no checkout por CEP.'`);
+  try { await db.run(sql`ALTER TABLE store_settings ADD COLUMN freight_rate_cents_per_km INTEGER NOT NULL DEFAULT 130`); } catch {}
+  try { await db.run(sql`ALTER TABLE store_settings ADD COLUMN standard_rate_cents_per_km INTEGER NOT NULL DEFAULT 130`); } catch {}
+  try { await db.run(sql`ALTER TABLE store_settings ADD COLUMN premium_rate_cents_per_km INTEGER NOT NULL DEFAULT 170`); } catch {}
+  try { await db.run(sql`ALTER TABLE store_settings ADD COLUMN origin_cep TEXT NOT NULL DEFAULT '27700-240'`); } catch {}
+  // Aviso de frete: atualiza os textos antigos para o novo (duas opções
+  // de entrega a partir do CEP 27700-240, nº 281).
+  await db.run(sql`UPDATE store_settings SET shipping_note = ${FREIGHT_NOTE} WHERE id = 1 AND shipping_note IN ('Frete calculado no checkout por CEP.', 'Entrega para todo o Brasil — o valor do frete é combinado após o pedido, sem cobrança no checkout.', 'Frete calculado no checkout por CEP: R$ 1,30 por km a partir de Cascadura, Rio de Janeiro.')`);
 } catch (e) {
   console.error("Falha ao garantir store_settings:", e);
 }

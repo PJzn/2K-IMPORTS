@@ -40,6 +40,9 @@ export type Order = {
   pixQrBase64: string | null;
   pixCopyPaste: string | null;
   totalCents: number;
+  freightCents?: number;
+  distanceKm?: number;
+  deliveryOption?: DeliveryOptionId;
   customerName: string;
   customerEmail?: string;
   customerPhone?: string;
@@ -58,6 +61,40 @@ export type StoreSettings = {
   shippingNote: string;
   // Nome alinhado com o backend (flat): freeShippingThresholdCents.
   freeShippingThresholdCents: number | null;
+  // Frete: centavos por km a partir do CEP 27700-240, nº 281.
+  // Padrão R$ 1,30/km (até 15 dias), Premium R$ 1,70/km (até 9 dias).
+  freightRateCentsPerKm: number;
+  standardRateCentsPerKm: number;
+  premiumRateCentsPerKm: number;
+  originCep: string;
+  freightOrigin?: string;
+};
+
+export type DeliveryOptionId = "padrao" | "premium";
+
+export type FreightOption = {
+  id: DeliveryOptionId;
+  label: string;
+  detail: string;
+  rateCentsPerKm: number;
+  days: number;
+  distanceKm: number;
+  freightCents: number;
+};
+
+export type FreightQuote = {
+  cep: string;
+  city: string;
+  state: string;
+  district: string;
+  distanceKm: number;
+  rateCentsPerKm: number;
+  freightCents: number;
+  freeShipping: boolean;
+  freeShippingThresholdCents: number | null;
+  originCep: string;
+  originLabel: string;
+  options: FreightOption[];
 };
 
 export type RestockAlert = {
@@ -87,6 +124,7 @@ export type CreateOrderArgs = {
     issuerId?: string;
     installments: number;
   };
+  delivery?: { option: DeliveryOptionId };
 };
 
 function adminToken(): string | null {
@@ -135,6 +173,9 @@ function toOrder(raw: any, items?: OrderItem[]): Order {
         : undefined),
     createdAt: toIso(raw.createdAt) ?? new Date().toISOString(),
     paymentExpiresAt: toIso(raw.paymentExpiresAt),
+    freightCents: typeof raw.freightCents === "number" ? raw.freightCents : undefined,
+    distanceKm: typeof raw.distanceKm === "number" ? raw.distanceKm : undefined,
+    deliveryOption: raw.deliveryOption === "premium" ? "premium" : raw.deliveryOption === "padrao" ? "padrao" : undefined,
     whatsappNotified: Boolean(raw.whatsappNotified ?? raw.whatsappNotifiedAt),
     emailNotified: Boolean(raw.emailNotified ?? raw.emailNotifiedAt),
     whatsappNoticeDetail: raw.whatsappNoticeDetail ?? null,
@@ -173,11 +214,21 @@ export const api = {
         typeof s.freeShippingThresholdCents === "number" && s.freeShippingThresholdCents > 0
           ? s.freeShippingThresholdCents
           : null,
+      freightRateCentsPerKm: typeof s.freightRateCentsPerKm === "number" ? s.freightRateCentsPerKm : 130,
+      standardRateCentsPerKm: typeof s.standardRateCentsPerKm === "number" ? s.standardRateCentsPerKm : 130,
+      premiumRateCentsPerKm: typeof s.premiumRateCentsPerKm === "number" ? s.premiumRateCentsPerKm : 170,
+      originCep: typeof s.originCep === "string" ? s.originCep : "27700-240",
+      freightOrigin: typeof s.freightOrigin === "string" ? s.freightOrigin : "CEP 27700-240, nº 281",
     };
   },
   updateSettings: (settings: StoreSettings) =>
     // Envia FLAT, com o nome que o backend lê (freeShippingThresholdCents).
     call<{ ok: boolean }>("updateSettings", settings, adminToken()),
+  // Frete por CEP (Padrão R$ 1,30/km ou Premium R$ 1,70/km, a partir do
+  // CEP 27700-240, nº 281): o servidor recalcula no createOrder — isto
+  // aqui é só a prévia do checkout.
+  calcFreight: (cep: string, subtotalCents: number) =>
+    call<FreightQuote>("calcFreight", { cep, subtotalCents }),
   createOrder: (args: CreateOrderArgs) =>
     call<{ code: string; totalCents?: number; paymentStatus: string }>("createOrder", args),
   recordPaymentResult: (args: any) => call("recordPaymentResult", args, adminToken()),

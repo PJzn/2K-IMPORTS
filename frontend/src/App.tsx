@@ -4,7 +4,7 @@ import {
 ArrowLeft, BadgeCheck, Bell, Clock, CreditCard, Heart, Landmark, Loader2, Lock, Mail, MessageCircle, Minus, Pause, Play, Plus,
 QrCode, Ruler, Search, Share2, ShieldCheck, ShoppingBag, Star, Trash2, Truck, X,
 } from "lucide-react";
-import { api, type Product, type StoreSettings } from "./api";
+import { api, type DeliveryOptionId, type FreightQuote, type Product, type StoreSettings } from "./api";
 import conjuntoImg from "./assets/conjunto.webp";
 import blusaImg from "./assets/blusa.webp";
 import calcaImg from "./assets/calca.webp";
@@ -107,12 +107,17 @@ type SortOrder = "recentes" | "menor-preco" | "maior-preco";
 
 const FAVORITES_KEY = "imports-favorites";
 const RECENT_KEY = "imports-recent";
-const DEFAULT_SHIPPING_NOTE = "Entrega para todo o Brasil — o valor do frete é combinado após o pedido, sem cobrança no checkout.";
+const DEFAULT_SHIPPING_NOTE = "Frete calculado no checkout por CEP: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias), a partir do CEP 27700-240, nº 281.";
 const DEFAULT_INSTAGRAM_HANDLE = "@2kimports_reserva"; // o dono pode trocar no painel da loja
 const DEFAULT_SETTINGS: StoreSettings = {
   instagramHandle: DEFAULT_INSTAGRAM_HANDLE,
   shippingNote: DEFAULT_SHIPPING_NOTE,
   freeShippingThresholdCents: null,
+  freightRateCentsPerKm: 130,
+  standardRateCentsPerKm: 130,
+  premiumRateCentsPerKm: 170,
+  originCep: "27700-240",
+  freightOrigin: "CEP 27700-240, nº 281",
 };
 
 function readIdList(key: string): number[] {
@@ -546,9 +551,11 @@ export function App() {
               <p className="mt-4 flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--dim)]">
                 <Truck size={16} className="shrink-0 text-sky-400" />
                 <span>{settings.shippingNote || DEFAULT_SHIPPING_NOTE}</span>
-                {/* Sem selo de frete grátis: não existe cálculo de frete
-                    ainda — o valor é combinado após o pedido. O campo
-                    continua no painel, marcado como ainda não ativo. */}
+                {/* Frete por CEP: Padrão R$ 1,30/km (até 15 dias) ou
+                    Premium R$ 1,70/km (até 9 dias), a partir do CEP
+                    27700-240, nº 281 — calculado no checkout. Se o dono
+                    configurar frete grátis acima de um valor no painel,
+                    ele vale. */}
               </p>
             </section>
 
@@ -1135,7 +1142,7 @@ function HelpSections({ instagramHandle }: { instagramHandle: string }) {
         <summary className={summaryCls}>Dúvidas frequentes (FAQ)</summary>
         <div className={textCls}>
           <p><strong className="text-white">Como escolho o tamanho?</strong> As peças vão de P a GG. Toque em “Guia de medidas” ao lado dos tamanhos para ver a tabela aproximada em cm.</p>
-          <p className="mt-2"><strong className="text-white">Como recebo meu pedido?</strong> Enviamos pelos Correios ou transportadora para o endereço do checkout. Entrega para todo o Brasil — o valor do frete é combinado após o pedido, sem cobrança no checkout. O prazo varia por região e é confirmado após o pedido.</p>
+          <p className="mt-2"><strong className="text-white">Como recebo meu pedido?</strong> Enviamos para o endereço do checkout. O frete é calculado no checkout pelo seu CEP, a partir do CEP 27700-240, nº 281: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias). Você escolhe a opção no checkout.</p>
           <p className="mt-2"><strong className="text-white">Como pago?</strong> No checkout da própria loja: Pix, cartão de crédito em até 12x ou débito. O pagamento é processado pelo Mercado Pago, por trás, sem sair da loja.</p>
           <p className="mt-2"><strong className="text-white">Quanto tempo tenho para pagar no Pix?</strong> 5 minutos a partir do momento em que o QR Code aparece na tela. Acabou o tempo sem pagamento, o pedido é cancelado e a peça volta ao estoque.</p>
           <p className="mt-2"><strong className="text-white">Posso trocar?</strong> Sim, em até 7 dias por arrependimento (CDC), com a peça sem uso e com etiqueta. Troca por tamanho ou defeito também é possível — fale com a loja pelo Instagram {instagramHandle}.</p>
@@ -1145,10 +1152,10 @@ function HelpSections({ instagramHandle }: { instagramHandle: string }) {
       <details id="entrega" className={itemCls}>
         <summary className={summaryCls}>Entrega</summary>
         <p className={textCls}>
-          Enviamos pelos Correios ou transportadora para todo o Brasil. Entrega para todo o Brasil — o valor do
-          frete é combinado após o pedido, sem cobrança no checkout. O prazo varia por região e é confirmado após
-          o pedido. Assim que o pedido sai, você
-          acompanha o status pelo código do pedido aqui na loja.
+          Enviamos para todo o Brasil. O frete é calculado no checkout pelo seu CEP, a partir do
+          CEP 27700-240, nº 281, e já vem somado ao total do pedido. Você escolhe: Entrega Padrão
+          R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias). Assim que o pedido
+          sai, você acompanha o status pelo código do pedido aqui na loja.
         </p>
       </details>
 
@@ -1798,6 +1805,38 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
   const [cepStatus, setCepStatus] = useState<"idle" | "loading" | "found" | "notfound" | "error">("idle");
   const cepAbort = useRef<AbortController | null>(null);
   const cepFetched = useRef("");
+  // Frete (duas opções a partir do CEP 27700-240, nº 281): calculado
+  // pelo servidor ao digitar o CEP completo. O valor aqui é só a prévia
+  // — o total cobrado é recalculado no servidor em createOrder, então o
+  // cliente não consegue alterar o frete. Sem CEP válido, não há frete
+  // nem total. Padrão = R$ 1,30/km, até 15 dias; Premium = R$ 1,70/km,
+  // até 9 dias. O cliente escolhe uma das duas; o padrão é a Padrão.
+  const [freight, setFreight] = useState<FreightQuote | null>(null);
+  const [freightStatus, setFreightStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [freightError, setFreightError] = useState("");
+  const freightFetched = useRef("");
+  const [deliveryOption, setDeliveryOption] = useState<DeliveryOptionId>("padrao");
+  const chosenFreight = freight?.options?.find((o) => o.id === deliveryOption) ?? freight?.options?.[0];
+  const freightCents = freight?.freeShipping ? 0 : (chosenFreight?.freightCents ?? 0);
+  const grandTotalCents = totalCents + freightCents;
+  useEffect(() => {
+    const digits = onlyDigits(form.cep);
+    if (digits.length !== 8) { setFreight(null); setFreightStatus("idle"); setFreightError(""); freightFetched.current = ""; return; }
+    if (freightFetched.current === `${digits}:${totalCents}`) return;
+    freightFetched.current = `${digits}:${totalCents}`;
+    setFreightStatus("loading");
+    setFreightError("");
+    let cancelled = false;
+    void api.calcFreight(digits, totalCents)
+      .then((q) => { if (!cancelled) { setFreight(q); setFreightStatus("ready"); } })
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setFreight(null); setFreightStatus("error");
+        setFreightError(e instanceof Error ? e.message : "Não foi possível calcular o frete para esse CEP.");
+      });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.cep, totalCents]);
   const numberRef = useRef<HTMLInputElement>(null);
   const set = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setForm((f) => ({ ...f, [key]: key === "installments" ? Number(e.target.value) : e.target.value }));
@@ -1987,6 +2026,10 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
     const phoneDigits = onlyDigits(form.phone);
     if (phoneDigits.length < 10 || phoneDigits.length > 11) { setError("Confira o telefone/WhatsApp: são 10 ou 11 números (DDD + número)."); return; }
     if (onlyDigits(form.cep).length !== 8) { setError("Confira o CEP: são 8 números."); return; }
+    // Frete: sem a cotação do servidor não dá para fechar o pedido —
+    // o total cobrado inclui o frete, e só o servidor calcula o valor.
+    if (freightStatus === "loading") { setError("Calculando o frete pelo seu CEP… aguarde um instante e tente de novo."); return; }
+    if (freightStatus !== "ready" || !freight) { setError(freightError || "Não foi possível calcular o frete para esse CEP. Confira o CEP e tente de novo."); return; }
     if (!isValidCpf(form.cpf)) { setError("Confira o CPF: número inválido."); return; }
     setSubmitting(true);
     try {
@@ -2061,6 +2104,7 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
           city: form.city, state: form.state.toUpperCase(),
         },
         payment,
+        delivery: { option: deliveryOption },
       });
     } catch (e) {
       console.error("Checkout falhou:", e);
@@ -2237,7 +2281,7 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
                   <select aria-label="Parcelas" className={`${inputCls} [&>option]:bg-[#0d1220]`} value={form.installments} onChange={set("installments")}>
                     {Array.from({ length: 12 }).map((_, i) => (
                       <option key={i + 1} value={i + 1}>
-                        {i + 1}x de {totalCents > 0 ? formatPrice(Math.round(totalCents / (i + 1))) : "R$ 0,00"}
+                        {i + 1}x de {grandTotalCents > 0 ? formatPrice(Math.round(grandTotalCents / (i + 1))) : "R$ 0,00"}
                       </option>
                     ))}
                   </select>
@@ -2277,14 +2321,50 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
               ))}
             </ul>
           )}
-          <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-4 text-lg font-black text-white">
-            <span>Total</span><span>{formatPrice(totalCents)}</span>
+          <div className="mt-4 space-y-2 border-t border-white/10 pt-4 text-sm font-semibold text-white">
+            <div className="flex items-center justify-between"><span>Produtos</span><span>{formatPrice(totalCents)}</span></div>
+            {/* Opções de entrega: o cliente escolhe Padrão ou Premium.
+                O preço de cada uma já vem do servidor, por CEP. */}
+            {freightStatus === "loading" && (
+              <p role="status" className="flex items-center gap-2 text-sky-300"><Loader2 size={14} className="animate-spin" /> Calculando o frete pelo seu CEP…</p>
+            )}
+            {freightStatus === "ready" && freight?.options && (
+              <div className="space-y-2" role="radiogroup" aria-label="Opção de entrega">
+                {freight.options.map((o) => (
+                  <button
+                    key={o.id} type="button" role="radio" aria-checked={deliveryOption === o.id}
+                    onClick={() => setDeliveryOption(o.id)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-2xl border p-3 text-left ${deliveryOption === o.id ? "border-sky-400 bg-sky-400/10" : "border-white/15"}`}
+                  >
+                    <span>
+                      <span className="block font-black">{o.label} <span className="font-semibold text-[var(--dim)]">({o.detail})</span></span>
+                      <span className="mt-0.5 block text-xs font-semibold text-[var(--dim)]">
+                        {o.distanceKm.toLocaleString("pt-BR")} km · {(o.rateCentsPerKm / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}/km · até {o.days} dias
+                      </span>
+                    </span>
+                    <span className="shrink-0 font-black">{freight.freeShipping ? "Grátis" : formatPrice(o.freightCents)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {freightStatus === "idle" && (
+              <p className="text-xs font-semibold text-[var(--dim)]">Frete: digite o CEP no endereço para ver as opções — Padrão R$ 1,30/km (até 15 dias) ou Premium R$ 1,70/km (até 9 dias), a partir do CEP 27700-240, nº 281.</p>
+            )}
+            {freight?.freeShipping && (
+              <p className="text-xs font-semibold text-emerald-300">Frete grátis — pedido acima do valor mínimo configurado.</p>
+            )}
+            {freightStatus === "error" && freightError && (
+              <p role="alert" className="text-xs font-semibold text-amber-300">{freightError}</p>
+            )}
+          </div>
+          <div className="mt-2 flex items-center justify-between border-t border-white/10 pt-4 text-lg font-black text-white">
+            <span>Total</span><span>{formatPrice(grandTotalCents)}</span>
           </div>
           <p className="mt-3 flex items-start gap-2 text-xs text-[var(--dim)]">
             <Truck size={14} className="mt-0.5 shrink-0 text-sky-400" />
             <span>
               {settings.shippingNote || DEFAULT_SHIPPING_NOTE}
-              {/* Sem "frete grátis acima de": frete ainda não existe. */}
+              {/* Frete grátis acima de: vale quando o dono configurar um valor no painel. */}
             </span>
           </p>
           {error && <p role="alert" className="mt-3 whitespace-pre-wrap break-words rounded-xl bg-red-600/15 p-3 text-sm font-semibold text-red-300">{error}</p>}
@@ -2551,6 +2631,14 @@ function Confirmation({ code, onBack }: { code: string; onBack: () => void }) {
             {order ? <> · {formatPrice(order.totalCents)}</> : null} confirmado
             {isPix ? " no Pix" : order?.paymentMethod === "credit" ? " no cartão de crédito" : " no cartão de débito"}.
             A 2K Imports já vai preparar seu envio.
+            {order && typeof order.freightCents === "number" && (
+              <span className="mt-1 block text-sm">
+                Produtos {formatPrice(order.totalCents - order.freightCents)} · Frete{" "}
+                {order.freightCents === 0 ? "grátis" : formatPrice(order.freightCents)}
+                {order.deliveryOption === "premium" ? " (Entrega Premium, até 9 dias)" : " (Entrega Padrão, até 15 dias)"}
+                {order.distanceKm ? ` · ${order.distanceKm.toLocaleString("pt-BR")} km` : ""}.
+              </span>
+            )}
           </p>
           <p className="mx-auto mt-4 flex w-fit items-center gap-2 rounded-full bg-blue-500/15 px-4 py-2 text-sm font-bold text-blue-300">
             <Mail size={16} />
@@ -2689,6 +2777,10 @@ function StoreSettingsPanel() {
   const [instagram, setInstagram] = useState("");
   const [shippingNote, setShippingNote] = useState("");
   const [freeAbove, setFreeAbove] = useState("");
+  const [freightRate, setFreightRate] = useState("1,30");
+  const [standardRate, setStandardRate] = useState("1,30");
+  const [premiumRate, setPremiumRate] = useState("1,70");
+  const [originCep, setOriginCep] = useState("27700-240");
   const [loaded, setLoaded] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
   const [saveError, setSaveError] = useState("");
@@ -2702,6 +2794,22 @@ function StoreSettingsPanel() {
           ? (query.data.freeShippingThresholdCents / 100).toFixed(2).replace(".", ",")
           : "",
       );
+      setFreightRate(
+        typeof query.data.freightRateCentsPerKm === "number"
+          ? (query.data.freightRateCentsPerKm / 100).toFixed(2).replace(".", ",")
+          : "1,30",
+      );
+      setStandardRate(
+        typeof query.data.standardRateCentsPerKm === "number"
+          ? (query.data.standardRateCentsPerKm / 100).toFixed(2).replace(".", ",")
+          : "1,30",
+      );
+      setPremiumRate(
+        typeof query.data.premiumRateCentsPerKm === "number"
+          ? (query.data.premiumRateCentsPerKm / 100).toFixed(2).replace(".", ",")
+          : "1,70",
+      );
+      setOriginCep(query.data.originCep || "27700-240");
       setLoaded(true);
     }
   }, [query.data, loaded]);
@@ -2714,6 +2822,16 @@ function StoreSettingsPanel() {
         freeShippingThresholdCents: freeAbove.trim()
           ? Math.round(Number(freeAbove.replace(/\./g, "").replace(",", ".")) * 100)
           : null,
+        freightRateCentsPerKm: standardRate.trim()
+          ? Math.max(0, Math.round(Number(standardRate.replace(/\./g, "").replace(",", ".")) * 100))
+          : 130,
+        standardRateCentsPerKm: standardRate.trim()
+          ? Math.max(0, Math.round(Number(standardRate.replace(/\./g, "").replace(",", ".")) * 100))
+          : 130,
+        premiumRateCentsPerKm: premiumRate.trim()
+          ? Math.max(0, Math.round(Number(premiumRate.replace(/\./g, "").replace(",", ".")) * 100))
+          : 170,
+        originCep,
       }),
     onError: (e) => {
       console.error("updateSettings falhou:", e);
@@ -2732,7 +2850,7 @@ function StoreSettingsPanel() {
   return (
     <section className="mt-6 rounded-3xl border border-white/10 bg-[#0d1220]/90 p-4" aria-label="Configurações da loja">
       <h3 className="font-display text-xl italic text-white">CONFIGURAÇÕES DA LOJA</h3>
-      <p className="mt-1 text-xs text-[var(--dim)]">O campo de frete grátis está guardado, mas ainda não vale na vitrine: não existe cálculo de frete — o valor é combinado após o pedido.</p>
+      <p className="mt-1 text-xs text-[var(--dim)]">Frete a partir do CEP de origem {originCep}, nº 281: Entrega Padrão R$ por km (até 15 dias) e Entrega Premium R$ por km (até 9 dias), calculados no checkout pelo CEP do cliente. O frete grátis acima de um valor vale quando configurado.</p>
       {query.isError && (
         <p role="alert" className="mt-3 rounded-xl bg-amber-500/15 p-3 text-sm font-semibold text-amber-300">
           Configurações ainda não disponíveis no servidor – serão ativadas no próximo deploy.
@@ -2754,17 +2872,50 @@ function StoreSettingsPanel() {
             <label className="text-sm font-bold text-white">
               Aviso de frete
               <input
-                aria-label="Aviso de frete" placeholder="Entrega para todo o Brasil — o valor do frete é combinado após o pedido, sem cobrança no checkout."
+                aria-label="Aviso de frete" placeholder="Frete calculado no checkout por CEP: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias), a partir do CEP 27700-240, nº 281."
                 className={`${inputCls} mt-1 w-full`} value={shippingNote}
                 onChange={(e) => setShippingNote(e.target.value)}
               />
             </label>
             <label className="text-sm font-bold text-white">
-              Frete grátis acima de (R$) — ainda não ativo
+              Frete grátis acima de (R$)
               <input
-                aria-label="Frete grátis acima de, em reais — ainda não ativo" inputMode="decimal" placeholder="vazio = sem frete grátis"
+                aria-label="Frete grátis acima de, em reais" inputMode="decimal" placeholder="vazio = sem frete grátis"
                 className={`${inputCls} mt-1 w-full`} value={freeAbove}
                 onChange={(e) => setFreeAbove(e.target.value)}
+              />
+            </label>
+            <label className="text-sm font-bold text-white">
+              CEP de origem do frete (nº 281)
+              <input
+                aria-label="CEP de origem do frete" readOnly
+                className={`${inputCls} mt-1 w-full opacity-70`} value={originCep}
+                onChange={(e) => setOriginCep(e.target.value)}
+                title="Origem do frete: para trocar o CEP de origem, fale com o suporte da loja (o cálculo usa esse CEP)."
+              />
+            </label>
+            <label className="text-sm font-bold text-white">
+              Entrega Padrão — R$ por km (até 15 dias)
+              <input
+                aria-label="Entrega Padrão, em reais por km" inputMode="decimal" placeholder="1,30"
+                className={`${inputCls} mt-1 w-full`} value={standardRate}
+                onChange={(e) => setStandardRate(e.target.value)}
+              />
+            </label>
+            <label className="text-sm font-bold text-white">
+              Entrega Premium — R$ por km (até 9 dias)
+              <input
+                aria-label="Entrega Premium, em reais por km" inputMode="decimal" placeholder="1,70"
+                className={`${inputCls} mt-1 w-full`} value={premiumRate}
+                onChange={(e) => setPremiumRate(e.target.value)}
+              />
+            </label>
+            <label className="text-sm font-bold text-white">
+              Frete (R$ por km) — legado, igual à Padrão
+              <input
+                aria-label="Frete em reais por km, legado" inputMode="decimal" placeholder="1,30"
+                className={`${inputCls} mt-1 w-full`} value={freightRate}
+                onChange={(e) => setFreightRate(e.target.value)}
               />
             </label>
           </div>
