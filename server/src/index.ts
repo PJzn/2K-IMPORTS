@@ -68,7 +68,12 @@ async function notifyApproved(order: typeof orders.$inferSelect) {
   const owner = process.env.OWNER_EMAIL;
   const toOwner = owner ? await sendConfirmationEmail({ to: owner, subject: `Novo pedido aprovado ${order.code} — 2K Imports`, html }) : { sent: false, detail: "OWNER_EMAIL não configurado" };
   const sent = toClient.sent && toOwner.sent;
-  await db.update(orders).set({ emailNotifiedAt: Date.now(), emailNoticeDetail: `cliente: ${toClient.detail}; dono: ${toOwner.detail}` }).where(eq(orders.id, order.id));
+  // Só marca como notificado quando os dois e-mails foram aceitos pelo
+  // Resend. Antes, o carimbo era gravado mesmo com falha, e o painel
+  // mostrava "e-mails enviados" enquanto nada tinha chegado — e o
+  // detalhe do erro ficava escondido. Sem carimbo, a falha fica visível
+  // no painel (emailNoticeDetail) e um reenvio pode tentar de novo.
+  await db.update(orders).set({ emailNotifiedAt: sent ? Date.now() : null, emailNoticeDetail: `cliente: ${toClient.detail}; dono: ${toOwner.detail}` }).where(eq(orders.id, order.id));
   return sent;
 }
 
@@ -309,6 +314,21 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
     await db.update(orders).set({ paymentStatus: "cancelled", status: "cancelado_expirado", paymentDetail: "Pagamento não confirmado em 5 minutos: pedido cancelado e produto devolvido ao estoque." }).where(eq(orders.id, o.id));
     await returnStock(o.id);
     return json({ ok: true });
+  },
+  async resendConfirmationEmail(req, body) {
+    // Só o dono, só pedido APROVADO, só se ainda não foi notificado.
+    // Reenvia os dois e-mails de confirmação (cliente + dono) sem
+    // criar novo pedido nem cobrar nada — é o botão de reteste depois
+    // de corrigir o remetente. Não envia para pedido recusado/cancelado.
+    if (!isOwner(req)) return bad("Só o dono da loja pode reenviar o e-mail.", 403);
+    const { code: c } = z.object({ code: z.string() }).parse(body);
+    const [o] = await db.select().from(orders).where(eq(orders.code, c));
+    if (!o) return bad("Pedido não encontrado.", 404);
+    if (o.paymentStatus !== "approved") return bad("Só pedidos aprovados recebem e-mail de confirmação.", 400);
+    if (o.emailNotifiedAt) return json({ ok: true, sent: true, detail: "E-mails já enviados para este pedido." });
+    const sent = await notifyApproved(o);
+    const [fresh] = await db.select().from(orders).where(eq(orders.id, o.id));
+    return json({ ok: true, sent, detail: fresh?.emailNoticeDetail ?? null });
   },
   async markEmailNotified(_req, body) {
     const { code: c, sent, detail } = z.object({ code: z.string(), sent: z.boolean(), detail: z.string().optional() }).parse(body);
