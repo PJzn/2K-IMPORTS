@@ -179,6 +179,8 @@ export const api = {
   cancelOrder: (code: string) => call<{ ok: boolean }>("cancelOrder", { code }),
   expireOrder: (code: string) => call<{ ok: boolean }>("expireOrder", { code }),
   markEmailNotified: (args: any) => call("markEmailNotified", args),
+  resendConfirmationEmail: (code: string) =>
+    call<{ ok: boolean; sent: boolean; detail?: string | null }>("resendConfirmationEmail", { code }, adminToken()),
   markWhatsappNotified: (args: any) => call("markWhatsappNotified", args),
   // "Avise-me quando voltar": público, sem token. Se o backend ainda não
   // tiver a rota, o App cai para o fallback em localStorage.
