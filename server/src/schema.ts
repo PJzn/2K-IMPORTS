@@ -80,6 +80,42 @@ export const orderItems = sqliteTable("order_items", {
   unitPriceCents: integer("unit_price_cents").notNull(),
 });
 
+// Contas de clientes da loja (cadastro com confirmação por e-mail).
+// - customers: senha só como hash scrypt (auth.ts), nunca em texto claro.
+// - email_verifications: o código de 6 dígitos só como SHA-256, com
+//   expiração (10 min) e limite de tentativas; depois de confirmado,
+//   gera um token de verificação (uso único, 15 min) que autoriza o
+//   cadastro — sem código confirmado, não há conta.
+// - customer_sessions: token de sessão só como SHA-256, válido 30 dias.
+export const customers = sqliteTable("customers", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull(),
+  email: text("email").notNull().unique(),
+  phone: text("phone").notNull(),
+  passwordHash: text("password_hash").notNull(),
+  emailVerifiedAt: integer("email_verified_at"),
+  createdAt: integer("created_at").notNull(),
+});
+
+export const emailVerifications = sqliteTable("email_verifications", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  email: text("email").notNull(),
+  codeHash: text("code_hash").notNull(),
+  attempts: integer("attempts").notNull().default(0),
+  expiresAt: integer("expires_at").notNull(),
+  verifiedAt: integer("verified_at"),
+  tokenHash: text("token_hash"),
+  createdAt: integer("created_at").notNull(),
+});
+
+export const customerSessions = sqliteTable("customer_sessions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  customerId: integer("customer_id").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  expiresAt: integer("expires_at").notNull(),
+  createdAt: integer("created_at").notNull(),
+});
+
 // "Avise-me quando voltar": cliente deixa e-mail (obrigatório) e
 // WhatsApp (opcional) numa peça esgotada; o dono vê a lista no painel.
 export const restockAlerts = sqliteTable("restock_alerts", {
