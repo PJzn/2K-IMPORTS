@@ -26,6 +26,9 @@ export const storeSettings = sqliteTable("store_settings", {
   standardRateCentsPerKm: integer("standard_rate_cents_per_km").notNull().default(130),
   premiumRateCentsPerKm: integer("premium_rate_cents_per_km").notNull().default(170),
   originCep: text("origin_cep").notNull().default("20770-240"),
+  // Modo manutenção: 1 = vitrine fechada (página "Site em manutenção",
+  // checkout bloqueado), 0 = loja aberta. Padrão DESLIGADO.
+  maintenanceMode: integer("maintenance_mode").notNull().default(0),
 });
 
 export const orders = sqliteTable("orders", {

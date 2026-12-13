@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 ArrowLeft, BadgeCheck, Bell, Clock, CreditCard, Heart, Landmark, Loader2, Lock, Mail, MessageCircle, Minus, Pause, Play, Plus,
-QrCode, Ruler, Search, Share2, ShieldCheck, ShoppingBag, Star, Trash2, Truck, X,
+QrCode, Ruler, Search, Share2, ShieldCheck, ShoppingBag, Star, Trash2, Truck, Wrench, X,
 } from "lucide-react";
 import { api, type DeliveryOptionId, type FreightQuote, type Product, type StoreSettings } from "./api";
 import conjuntoImg from "./assets/conjunto.webp";
@@ -118,6 +118,7 @@ const DEFAULT_SETTINGS: StoreSettings = {
   premiumRateCentsPerKm: 170,
   originCep: "20770-240",
   freightOrigin: "CEP 20770-240, nº 281",
+  maintenanceMode: false,
 };
 
 function readIdList(key: string): number[] {
@@ -293,6 +294,53 @@ function SlantedLines() {
   );
 }
 
+/** Tela de manutenção (tela cheia, azul): a vitrine fica fechada enquanto
+    o modo manutenção está ON no servidor. O dono entra pelo link abaixo
+    (com o token do painel) para desligar — sem ele, não haveria como
+    reabrir a loja. Catálogo, sacola e checkout ficam bloqueados. */
+function MaintenanceScreen({ instagramHandle, onOwnerAccess }: {
+  instagramHandle: string;
+  onOwnerAccess: () => void;
+}) {
+  const handle = (instagramHandle || DEFAULT_INSTAGRAM_HANDLE).replace(/^@/, "");
+  return (
+    <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-gradient-to-b from-[#061a33] via-[#0a2a52] to-[#05070d] px-4 py-16 text-center text-white">
+      <SlantedLines />
+      <div className="relative z-10 flex max-w-xl flex-col items-center">
+        <p className="font-display text-4xl italic tracking-tight sm:text-5xl">
+          2K IMPORTS<span className="text-sky-400">.</span>
+        </p>
+        <p className="mt-1 text-[11px] font-semibold uppercase tracking-[0.22em] text-sky-300/80">
+          Syna World · Streetwear
+        </p>
+        <span className="mt-8 flex h-20 w-20 items-center justify-center rounded-full border border-sky-400/40 bg-sky-400/10">
+          <Wrench size={36} className="text-sky-300" />
+        </span>
+        <h1 className="font-display mt-6 text-4xl italic sm:text-5xl">Site em manutenção</h1>
+        <p className="mt-4 max-w-md text-base leading-relaxed text-sky-100/80 sm:text-lg">
+          Estamos preparando novidades para você. Voltamos em breve!
+        </p>
+        <p className="mt-3 rounded-2xl border border-sky-400/30 bg-sky-400/10 px-4 py-3 text-sm font-bold text-sky-200">
+          Lançamento 30/01/2027 às 16h
+        </p>
+        <a
+          href={`https://instagram.com/${handle}`}
+          target="_blank" rel="noreferrer"
+          className="mt-6 inline-flex items-center gap-2 rounded-full border border-white/25 px-5 py-3 text-sm font-bold text-white transition hover:border-sky-400 hover:text-sky-300"
+        >
+          Instagram @{handle}
+        </a>
+        <button
+          type="button" onClick={onOwnerAccess}
+          className="mt-10 text-xs font-semibold text-sky-300/60 underline underline-offset-4 transition hover:text-sky-300"
+        >
+          Acesso do dono / Painel
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function App() {
   const queryClient = useQueryClient();
   const store = useQuery({ queryKey: ["store"], queryFn: () => api.getStore() });
@@ -334,6 +382,21 @@ export function App() {
     retry: false,
   });
   const settings: StoreSettings = settingsQuery.data ?? DEFAULT_SETTINGS;
+  // Modo manutenção: lido do servidor no carregamento (getSettings).
+  // Só vale o que o servidor devolve — se a consulta falhar, a loja
+  // abre normalmente (não tranca a vitrine por erro de rede).
+  const maintenanceOn = settingsQuery.data?.maintenanceMode === true;
+  // Acesso do dono com a loja em manutenção: quem já tem o token vai
+  // direto ao painel; quem não tem, informa o token (ADMIN_TOKEN).
+  const openOwnerPanel = () => {
+    if (store.data?.isOwner) { setView("painel"); return; }
+    const t = window.prompt("Token do painel do dono (o ADMIN_TOKEN que você colocou no Render):");
+    if (t) {
+      try { localStorage.setItem("imports-admin-token", t); } catch { /* segue sem persistir */ }
+      void queryClient.invalidateQueries({ queryKey: ["store"] });
+      setView("painel");
+    }
+  };
 
   useEffect(() => { localStorage.setItem(FAVORITES_KEY, JSON.stringify(favorites)); }, [favorites]);
   useEffect(() => { localStorage.setItem(RECENT_KEY, JSON.stringify(recent)); }, [recent]);
@@ -465,6 +528,18 @@ export function App() {
       ? prev.filter((i) => !(i.productId === productId && i.size === size))
       : prev.map((i) => (i.productId === productId && i.size === size ? { ...i, qty } : i)));
   };
+
+  // Modo manutenção ON: a vitrine inteira vira a tela de manutenção
+  // (catálogo, sacola e checkout bloqueados). O painel do dono e o
+  // acompanhamento de um pedido já feito continuam acessíveis.
+  if (maintenanceOn && view !== "painel" && view !== "confirmacao") {
+    return (
+      <MaintenanceScreen
+        instagramHandle={settings.instagramHandle || DEFAULT_INSTAGRAM_HANDLE}
+        onOwnerAccess={openOwnerPanel}
+      />
+    );
+  }
 
   return (
     <div className="relative min-h-screen text-[var(--text)]">
@@ -2784,6 +2859,21 @@ function StoreSettingsPanel() {
   const [loaded, setLoaded] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
   const [saveError, setSaveError] = useState("");
+  // Modo manutenção: liga/desliga a tela de manutenção da vitrine.
+  const [maintenance, setMaintenance] = useState(false);
+  const [maintenanceMsg, setMaintenanceMsg] = useState("");
+  const maintenanceMutation = useMutation({
+    mutationFn: (on: boolean) => api.setMaintenance(on),
+    onError: (e) => {
+      console.error("setMaintenance falhou:", e);
+      setMaintenanceMsg("Não foi possível mudar o modo manutenção. O servidor pode ainda não ter essa função.");
+    },
+    onSuccess: (data) => {
+      setMaintenance(data.maintenanceMode);
+      setMaintenanceMsg(data.maintenanceMode ? "Modo manutenção LIGADO — a vitrine agora mostra a página de manutenção." : "Modo manutenção DESLIGADO — a loja está aberta de novo.");
+      void queryClient.invalidateQueries({ queryKey: ["settings"] });
+    },
+  });
 
   useEffect(() => {
     if (query.data && !loaded) {
@@ -2810,6 +2900,7 @@ function StoreSettingsPanel() {
           : "1,70",
       );
       setOriginCep(query.data.originCep || "20770-240");
+      setMaintenance(query.data.maintenanceMode === true);
       setLoaded(true);
     }
   }, [query.data, loaded]);
@@ -2832,6 +2923,7 @@ function StoreSettingsPanel() {
           ? Math.max(0, Math.round(Number(premiumRate.replace(/\./g, "").replace(",", ".")) * 100))
           : 170,
         originCep,
+        maintenanceMode: maintenance,
       }),
     onError: (e) => {
       console.error("updateSettings falhou:", e);
@@ -2860,6 +2952,30 @@ function StoreSettingsPanel() {
       {query.isPending && <p className="mt-3 text-sm text-[var(--dim)]">Carregando configurações…</p>}
       {query.data && (
         <>
+          {/* Modo manutenção: fecha a vitrine (página azul "Site em
+              manutenção", checkout bloqueado). O painel continua aberto
+              para desligar — é o único jeito de reabrir a loja. */}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-sky-400/30 bg-sky-400/10 p-4">
+            <div>
+              <p className="text-sm font-black uppercase tracking-wide text-white">
+                Modo manutenção: {maintenance ? "ON" : "OFF"}
+              </p>
+              <p className="mt-0.5 text-xs text-[var(--dim)]">
+                {maintenance
+                  ? "Ligado — a vitrine mostra a página de manutenção e ninguém consegue comprar. Desligue para reabrir a loja."
+                  : "Desligado — a loja está aberta normalmente."}
+              </p>
+            </div>
+            <button
+              type="button" role="switch" aria-checked={maintenance}
+              aria-label="Modo manutenção" disabled={maintenanceMutation.isPending}
+              onClick={() => { setMaintenanceMsg(""); maintenanceMutation.mutate(!maintenance); }}
+              className={`relative h-8 w-14 shrink-0 rounded-full transition ${maintenance ? "bg-sky-500" : "bg-white/20"} disabled:opacity-40`}
+            >
+              <span className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${maintenance ? "left-7" : "left-1"}`} />
+            </button>
+          </div>
+          {maintenanceMsg && <p role="status" className="mt-3 text-sm font-semibold text-sky-300">{maintenanceMsg}</p>}
           <div className="mt-4 grid gap-3 sm:grid-cols-3">
             <label className="text-sm font-bold text-white">
               Instagram (@handle)

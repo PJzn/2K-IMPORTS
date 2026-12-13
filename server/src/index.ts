@@ -230,12 +230,24 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
   },
   async getSettings() {
     const [s] = await db.select().from(storeSettings).where(eq(storeSettings.id, 1));
-    return json({ instagramHandle: s?.instagramHandle ?? "@2kimports_reserva", shippingNote: s?.shippingNote ?? FREIGHT_NOTE, freeShippingThresholdCents: s?.freeShippingThresholdCents ?? null, freightRateCentsPerKm: s?.freightRateCentsPerKm ?? DEFAULT_FREIGHT_RATE_CENTS_PER_KM, standardRateCentsPerKm: s?.standardRateCentsPerKm ?? DEFAULT_STANDARD_RATE_CENTS_PER_KM, premiumRateCentsPerKm: s?.premiumRateCentsPerKm ?? DEFAULT_PREMIUM_RATE_CENTS_PER_KM, originCep: s?.originCep ?? "20770-240", freightOrigin: ORIGIN_LABEL });
+    return json({ instagramHandle: s?.instagramHandle ?? "@2kimports_reserva", shippingNote: s?.shippingNote ?? FREIGHT_NOTE, freeShippingThresholdCents: s?.freeShippingThresholdCents ?? null, freightRateCentsPerKm: s?.freightRateCentsPerKm ?? DEFAULT_FREIGHT_RATE_CENTS_PER_KM, standardRateCentsPerKm: s?.standardRateCentsPerKm ?? DEFAULT_STANDARD_RATE_CENTS_PER_KM, premiumRateCentsPerKm: s?.premiumRateCentsPerKm ?? DEFAULT_PREMIUM_RATE_CENTS_PER_KM, originCep: s?.originCep ?? "20770-240", freightOrigin: ORIGIN_LABEL, maintenanceMode: (s?.maintenanceMode ?? 0) === 1 });
+  },
+  // Modo manutenção: só o dono (ADMIN_TOKEN) liga/desliga. O frontend
+  // lê a flag no getSettings e mostra a página de manutenção quando ON.
+  async setMaintenance(req, body) {
+    if (!isOwner(req)) return bad("Só o dono pode ligar ou desligar a manutenção.", 403);
+    const { maintenanceMode } = z.object({ maintenanceMode: z.boolean() }).parse(body);
+    // Garante a coluna no banco ao vivo (migração 0014), caso o boot
+    // ainda não a tenha criado — idempotente, falha silenciosa se já existir.
+    try { await db.run(sql`ALTER TABLE store_settings ADD COLUMN maintenance_mode INTEGER NOT NULL DEFAULT 0`); } catch {}
+    await db.insert(storeSettings).values({ id: 1, maintenanceMode: maintenanceMode ? 1 : 0 }).onConflictDoUpdate({ target: storeSettings.id, set: { maintenanceMode: maintenanceMode ? 1 : 0 } });
+    return json({ ok: true, maintenanceMode });
   },
   async updateSettings(req, body) {
     if (!isOwner(req)) return bad("Só o dono pode alterar as configurações.", 403);
-    const input = z.object({ instagramHandle: z.string().max(60).optional(), shippingNote: z.string().max(300).optional(), freeShippingThresholdCents: z.number().int().min(0).max(100000000).nullable().optional(), freightRateCentsPerKm: z.number().int().min(0).max(10000).optional(), standardRateCentsPerKm: z.number().int().min(0).max(10000).optional(), premiumRateCentsPerKm: z.number().int().min(0).max(10000).optional() }).parse(body);
-    await db.insert(storeSettings).values({ id: 1, ...input }).onConflictDoUpdate({ target: storeSettings.id, set: input });
+    const input = z.object({ instagramHandle: z.string().max(60).optional(), shippingNote: z.string().max(300).optional(), freeShippingThresholdCents: z.number().int().min(0).max(100000000).nullable().optional(), freightRateCentsPerKm: z.number().int().min(0).max(10000).optional(), standardRateCentsPerKm: z.number().int().min(0).max(10000).optional(), premiumRateCentsPerKm: z.number().int().min(0).max(10000).optional(), maintenanceMode: z.boolean().optional() }).parse(body);
+    const { maintenanceMode, ...rest } = input;
+    await db.insert(storeSettings).values({ id: 1, ...rest, ...(maintenanceMode !== undefined ? { maintenanceMode: maintenanceMode ? 1 : 0 } : {}) }).onConflictDoUpdate({ target: storeSettings.id, set: { ...rest, ...(maintenanceMode !== undefined ? { maintenanceMode: maintenanceMode ? 1 : 0 } : {}) } });
     return json({ ok: true });
   },
   // Frete por CEP: público (o checkout consulta ao digitar o CEP).
@@ -298,6 +310,10 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
   },
   async createOrder(_req, body) {
     const input = createOrderSchema.parse(body);
+    // Modo manutenção: nenhum pedido novo enquanto a loja estiver fechada
+    // (o frontend já bloqueia o checkout; isto é a trava do servidor).
+    const [mm] = await db.select().from(storeSettings).where(eq(storeSettings.id, 1));
+    if ((mm?.maintenanceMode ?? 0) === 1) return bad("A loja está em manutenção no momento. Tente novamente em breve.", 503);
     // O estoque é por PEÇA, não por tamanho: duas linhas do mesmo
     // produto (mesmo item adicionado 2x, ou tamanhos P e M) somam no
     // mesmo estoque. Por isso a quantidade é agregada por produto
@@ -542,7 +558,7 @@ try {
 }
 
 try {
-  await db.run(sql`CREATE TABLE IF NOT EXISTS store_settings (id INTEGER PRIMARY KEY, instagram_handle TEXT NOT NULL DEFAULT '@2kimports_reserva', shipping_note TEXT NOT NULL DEFAULT 'Frete calculado no checkout por CEP: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias), a partir do CEP 20770-240, nº 281.', free_shipping_threshold_cents INTEGER, freight_rate_cents_per_km INTEGER NOT NULL DEFAULT 130, standard_rate_cents_per_km INTEGER NOT NULL DEFAULT 130, premium_rate_cents_per_km INTEGER NOT NULL DEFAULT 170, origin_cep TEXT NOT NULL DEFAULT '20770-240')`);
+  await db.run(sql`CREATE TABLE IF NOT EXISTS store_settings (id INTEGER PRIMARY KEY, instagram_handle TEXT NOT NULL DEFAULT '@2kimports_reserva', shipping_note TEXT NOT NULL DEFAULT 'Frete calculado no checkout por CEP: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias), a partir do CEP 20770-240, nº 281.', free_shipping_threshold_cents INTEGER, freight_rate_cents_per_km INTEGER NOT NULL DEFAULT 130, standard_rate_cents_per_km INTEGER NOT NULL DEFAULT 130, premium_rate_cents_per_km INTEGER NOT NULL DEFAULT 170, origin_cep TEXT NOT NULL DEFAULT '20770-240', maintenance_mode INTEGER NOT NULL DEFAULT 0)`);
   // ALTERs ANTES do insert: o drizzle insere TODAS as colunas do schema
   // — se a tabela antiga não tiver as colunas novas, o insert falha e
   // o catch externo pula os ALTERs para sempre (foi o que quebrou o
@@ -552,6 +568,9 @@ try {
   try { await db.run(sql`ALTER TABLE store_settings ADD COLUMN standard_rate_cents_per_km INTEGER NOT NULL DEFAULT 130`); } catch {}
   try { await db.run(sql`ALTER TABLE store_settings ADD COLUMN premium_rate_cents_per_km INTEGER NOT NULL DEFAULT 170`); } catch {}
   try { await db.run(sql`ALTER TABLE store_settings ADD COLUMN origin_cep TEXT NOT NULL DEFAULT '20770-240'`); } catch {}
+  // Modo manutenção (migração 0014): coluna nova no banco ao vivo, sem
+  // migração manual. Padrão 0 (desligado) — a loja abre normalmente.
+  try { await db.run(sql`ALTER TABLE store_settings ADD COLUMN maintenance_mode INTEGER NOT NULL DEFAULT 0`); } catch {}
   await db.insert(storeSettings).values({ id: 1 }).onConflictDoNothing();
   // Aviso de frete: atualiza os textos antigos para o novo (duas opções
   // de entrega a partir do CEP 20770-240, nº 281).
