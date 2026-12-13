@@ -1,12 +1,11 @@
-// Frete da 2K Imports — a partir do CEP de origem 27700-240, nº 281.
-// (O Lima informou "CEP 2770-240" — 7 dígitos; CEP brasileiro tem 8, então
-// o CEP normalizado é 27700-240. Atenção: o ViaCEP NÃO conhece 27700-240
-// ("erro": true) — só conhece o prefixo da cidade, 27700-000 = Vassouras,
-// RJ. Por isso a origem é geocodificada pela cidade do CEP (Vassouras,
-// RJ) e não pela rua. Se o Lima quiser corrigir o CEP de origem, basta
-// trocar ORIGIN_CEP abaixo e no painel — o cálculo passa a usar o novo.
-// Se nem a cidade geocodificar, usa Cascadura, RJ como fallback e registra
-// no log — nunca quebra o checkout por causa da origem.)
+// Frete da 2K Imports — a partir do CEP de origem 20770-240, nº 281.
+// (O Lima primeiro informou "2770-240" — 7 dígitos — e o código usou
+// 27700-240 (Vassouras, RJ) como fallback. Em 2026-12-13 ele corrigiu:
+// o CEP certo é 20770-240 — ViaCEP: Rua José Bonifácio, Todos os Santos,
+// Rio de Janeiro, RJ. A origem agora é geocodificada pelo bairro
+// (Todos os Santos: -22.894563, -43.285060, Nominatim, 2026-12-13).
+// Se nem o bairro geocodificar, usa Cascadura, RJ como fallback e
+// registra no log — nunca quebra o checkout por causa da origem.)
 //
 // Duas opções de entrega (o cliente escolhe no checkout):
 // 1. Entrega Padrão (tradicional): R$ 1,30/km, até 15 dias.
@@ -29,9 +28,9 @@
 //    é confiado. Sem nome de empresa inventado: a entrega é apresentada
 //    só como "Frete" / "Entrega Padrão" / "Entrega Premium".
 // Cache em memória por CEP (ViaCEP + Nominatim são lentos e têm limite).
-export const ORIGIN_CEP = "27700240"; // informado pelo Lima como 2770-240
+export const ORIGIN_CEP = "20770240"; // corrigido pelo Lima em 2026-12-13 (era 27700-240, Vassouras)
 export const ORIGIN_NUMBER = "281";
-export const ORIGIN_LABEL = "CEP 27700-240, nº 281";
+export const ORIGIN_LABEL = "CEP 20770-240, nº 281";
 export const ROAD_FACTOR = 1.3;
 // Fallback se a origem não geocodificar: Cascadura, RJ (localização
 // antiga da loja). Só é usado em último caso e fica registrado no log.
@@ -106,6 +105,7 @@ async function fetchJson(url: string, timeoutMs = 8000): Promise<any> {
 // (melhor recusar do que cobrar frete errado).
 const STATIC_CITY_COORDS: Record<string, [number, number]> = {
   "Vassouras, RJ": [-22.3706, -43.5923],
+  "Todos os Santos, Rio de Janeiro, RJ": [-22.894563, -43.28506], // origem do frete (CEP 20770-240), Nominatim 2026-12-13
   "Rio de Janeiro, RJ": [-22.911, -43.2094],
   "Niterói, RJ": [-22.9184, -43.0345],
   "São Gonçalo, RJ": [-22.8216, -42.9957],
@@ -196,9 +196,11 @@ async function geocode(query: string): Promise<{ lat: number; lon: number } | nu
   return pos;
 }
 
-// Origem: resolve o CEP 27700-240 via ViaCEP (cidade/UF) e geocodifica a
-// cidade no Nominatim. Resolvido uma vez por processo e cacheado — o
-// checkout não pode pagar 2 chamadas externas a cada CEP digitado.
+// Origem: resolve o CEP 20770-240 via ViaCEP (bairro/cidade/UF) e
+// geocodifica o BAIRRO primeiro (Todos os Santos, RJ — mais preciso
+// que o centro da cidade), caindo para a cidade se o bairro falhar.
+// Resolvido uma vez por processo e cacheado — o checkout não pode
+// pagar 2 chamadas externas a cada CEP digitado.
 // Se falhar tudo, usa o fallback (Cascadura) e registra no log.
 let originPromise: Promise<{ lat: number; lon: number; label: string }> | null = null;
 export function resolveOrigin(): Promise<{ lat: number; lon: number; label: string }> {
@@ -212,7 +214,13 @@ export function resolveOrigin(): Promise<{ lat: number; lon: number; label: stri
         }
         const city = String(via?.localidade || "").trim();
         const state = String(via?.uf || "").trim().toUpperCase();
+        const district = String(via?.bairro || "").trim();
         if (!via?.erro && city && state) {
+          // Bairro primeiro (ex.: Todos os Santos, Rio de Janeiro, RJ).
+          if (district) {
+            const dPos = await geocode(`${district}, ${city}, ${state}, Brasil`);
+            if (dPos) return { ...dPos, label: `${district}, ${city}/${state} (${ORIGIN_LABEL})` };
+          }
           const pos = await geocode(`${city}, ${state}, Brasil`);
           if (pos) return { ...pos, label: `${city}/${state} (${ORIGIN_LABEL})` };
         }
