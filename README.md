@@ -156,3 +156,18 @@ bun run db:seed      # grava os 8 produtos (só o conjunto azul/preto
   confiado. As taxas (R$/km) são editáveis no painel do dono.
 - Exemplos: Méier/RJ (RJ, por km) → Padrão/ Premium pelo km; Sé/SP
   (fora do RJ) → R$ 30,00 nas duas opções; Manaus/AM → R$ 30,00.
+
+## Painel do dono — acesso escondido (só o dono)
+
+- **Não há mais botão visível na vitrine.** O botão "Sou o dono" foi
+  removido do cabeçalho da loja — nenhum cliente vê como entrar no painel.
+- Para abrir o painel, o dono digita na barra de endereço o link da loja
+  com `?admin=1` no final:
+  `https://2k-imports.pages.dev/?admin=1`
+  (também funciona `https://2k-imports.pages.dev/#painel`).
+- Abre o prompt do token: digite o `ADMIN_TOKEN` (o mesmo que está nas
+  variáveis de ambiente no Render). Sem o token, ninguém entra — o link
+  escondido sozinho não abre o painel.
+- Com a loja em manutenção, o acesso do dono continua pelo link pequeno
+  "Acesso do dono / Painel" na tela azul de manutenção.
+- Para sair do painel, use "Sair / trocar token" dentro do painel.
