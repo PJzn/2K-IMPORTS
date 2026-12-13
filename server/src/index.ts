@@ -50,8 +50,9 @@ const createOrderSchema = z.object({
 async function returnStock(orderId: number) {
   const items = await db.select().from(orderItems).where(eq(orderItems.orderId, orderId));
   for (const it of items) {
-    const [p] = await db.select().from(products).where(eq(products.id, it.productId));
-    if (p) await db.update(products).set({ stock: p.stock + it.qty }).where(eq(products.id, it.productId));
+    // Devolução atômica (stock = stock + qty): duas devoluções
+    // simultâneas do mesmo pedido não se sobrescrevem.
+    await db.run(sql`UPDATE products SET stock = stock + ${it.qty} WHERE id = ${it.productId}`);
   }
 }
 
@@ -171,31 +172,69 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
   },
   async createOrder(_req, body) {
     const input = createOrderSchema.parse(body);
+    // O estoque é por PEÇA, não por tamanho: duas linhas do mesmo
+    // produto (mesmo item adicionado 2x, ou tamanhos P e M) somam no
+    // mesmo estoque. Por isso a quantidade é agregada por produto
+    // antes de qualquer validação — checar linha por linha deixava
+    // passar 1+1+1+1 de um produto com só 1 em estoque.
+    const qtyByProduct = new Map<number, number>();
+    for (const it of input.items) qtyByProduct.set(it.productId, (qtyByProduct.get(it.productId) ?? 0) + it.qty);
     let total = 0;
-    const lines = [];
+    const lines: { product: typeof products.$inferSelect; size: string; qty: number }[] = [];
     for (const it of input.items) {
       const [p] = await db.select().from(products).where(eq(products.id, it.productId));
       if (!p) return bad("Produto não encontrado.", 404);
-      if (p.priceCents <= 0 || p.stock < it.qty) return bad("Produto sem estoque ou sem preço.", 400);
+      if (p.priceCents <= 0) return bad(`"${p.name}" ainda está sem preço definido.`, 400);
       total += p.priceCents * it.qty;
-      lines.push({ product: p, ...it });
+      lines.push({ product: p, size: it.size, qty: it.qty });
     }
-    const orderCode = code();
-    const expiresAt = Date.now() + PAYMENT_TIMEOUT_MS;
-    const [order] = await db.insert(orders).values({
-      code: orderCode, status: "aguardando_pagamento", paymentMethod: input.payment.method,
-      paymentStatus: "processando", totalCents: total,
-      customerName: input.customer.name, customerEmail: input.customer.email,
-      customerPhone: input.customer.phone, customerCpf: input.customer.cpf.replace(/\D/g, ""),
-      cep: input.address.cep, street: input.address.street, number: input.address.number,
-      complement: input.address.complement || null, district: input.address.district,
-      city: input.address.city, state: input.address.state,
-      createdAt: Date.now(), paymentExpiresAt: expiresAt,
-    }).returning();
-    for (const l of lines) {
-      await db.insert(orderItems).values({ orderId: order.id, productId: l.product.id, name: l.product.name, size: l.size, qty: l.qty, unitPriceCents: l.product.priceCents });
-      await db.update(products).set({ stock: l.product.stock - l.qty }).where(eq(products.id, l.product.id));
+    for (const [productId, qty] of qtyByProduct) {
+      const p = lines.find((l) => l.product.id === productId)!.product;
+      if (p.stock <= 0) return bad(`"${p.name}" está esgotado.`, 400);
+      if (qty > p.stock)
+        return bad(`Só ${p.stock} ${p.stock === 1 ? "unidade" : "unidades"} em estoque de "${p.name}" — ajuste a quantidade na sacola.`, 400);
     }
+    // Reserva ATÔMICA do estoque, ANTES de criar pedido/pagamento:
+    // um único UPDATE condicional (stock = stock - qty WHERE stock >= qty)
+    // só baixa se ainda houver estoque naquele instante, então dois
+    // pedidos simultâneos da última unidade não vendem a mesma peça —
+    // o segundo vê rowsAffected 0 e é rejeitado, sem pedido criado.
+    const reserved: { productId: number; qty: number }[] = [];
+    for (const [productId, qty] of qtyByProduct) {
+      const res: any = await db.run(sql`UPDATE products SET stock = stock - ${qty} WHERE id = ${productId} AND stock >= ${qty}`);
+      if (!(res?.rowsAffected > 0)) {
+        for (const r of reserved) await db.run(sql`UPDATE products SET stock = stock + ${r.qty} WHERE id = ${r.productId}`);
+        const [fresh] = await db.select().from(products).where(eq(products.id, productId));
+        const name = fresh?.name ?? "produto";
+        const left = fresh?.stock ?? 0;
+        return bad(left <= 0 ? `"${name}" está esgotado.` : `Só ${left} ${left === 1 ? "unidade" : "unidades"} em estoque de "${name}" — ajuste a quantidade na sacola.`, 400);
+      }
+      reserved.push({ productId, qty });
+    }
+    let order: typeof orders.$inferSelect | undefined;
+    try {
+      const orderCode = code();
+      const expiresAt = Date.now() + PAYMENT_TIMEOUT_MS;
+      [order] = await db.insert(orders).values({
+        code: orderCode, status: "aguardando_pagamento", paymentMethod: input.payment.method,
+        paymentStatus: "processando", totalCents: total,
+        customerName: input.customer.name, customerEmail: input.customer.email,
+        customerPhone: input.customer.phone, customerCpf: input.customer.cpf.replace(/\D/g, ""),
+        cep: input.address.cep, street: input.address.street, number: input.address.number,
+        complement: input.address.complement || null, district: input.address.district,
+        city: input.address.city, state: input.address.state,
+        createdAt: Date.now(), paymentExpiresAt: expiresAt,
+      }).returning();
+      for (const l of lines) {
+        await db.insert(orderItems).values({ orderId: order.id, productId: l.product.id, name: l.product.name, size: l.size, qty: l.qty, unitPriceCents: l.product.priceCents });
+      }
+    } catch (e) {
+      // Falhou antes de o pedido existir: desfaz a reserva.
+      for (const r of reserved) await db.run(sql`UPDATE products SET stock = stock + ${r.qty} WHERE id = ${r.productId}`);
+      throw e;
+    }
+    const orderCode = order.code;
+    const expiresAt = order.paymentExpiresAt ?? Date.now() + PAYMENT_TIMEOUT_MS;
     const { firstName, lastName } = names(input.customer.name);
     const amount = total / 100;
     try {

@@ -308,6 +308,12 @@ export function App() {
 
   const products = useMemo(() => store.data?.products ?? [], [store.data]);
   const byId = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+  // Estoque é por PEÇA, não por tamanho: o limite da sacola é o total
+  // daquele produto em todos os tamanhos juntos.
+  const qtyInCart = (productId: number) => cart.reduce((s, i) => (i.productId === productId ? s + i.qty : s), 0);
+  const stockLabel = (stock: number) => (stock === 1 ? "Só 1 em estoque" : `Só ${stock} em estoque`);
+  // Aviso de estoque na sacola (ex.: tentou passar do limite).
+  const [cartNotice, setCartNotice] = useState<string | null>(null);
   const cartLines = cart
     .map((item) => ({ item, product: byId.get(item.productId) }))
     .filter((l): l is { item: CartItem; product: Product } => Boolean(l.product));
@@ -329,15 +335,47 @@ export function App() {
     [recent, products],
   );
 
-  const addToCart = (productId: number, size: Size) => {
+  // Adicionar respeita o estoque: nunca deixa a sacola passar do
+  // estoque da peça (somando todos os tamanhos). Devolve false quando
+  // não adicionou, para o card/conjunto mostrar o aviso no lugar.
+  const addToCart = (productId: number, size: Size): boolean => {
+    const product = byId.get(productId);
+    if (!product || product.stock <= 0) {
+      setCartNotice(`"${product?.name ?? "Produto"}" está esgotado.`);
+      setCartOpen(true);
+      return false;
+    }
+    const inCart = qtyInCart(productId);
+    if (inCart >= product.stock) {
+      setCartNotice(`Estoque máximo atingido — ${stockLabel(product.stock)} de "${product.name}" e já está na sua sacola.`);
+      setCartOpen(true);
+      return false;
+    }
+    setCartNotice(null);
     setCart((prev) => {
       const found = prev.find((i) => i.productId === productId && i.size === size);
-      if (found) return prev.map((i) => (i === found ? { ...i, qty: Math.min(i.qty + 1, 20) } : i));
+      // Teto desta linha: o que ainda cabe do estoque, descontando os
+      // outros tamanhos do mesmo produto que já estão na sacola.
+      const maxForLine = product.stock - (inCart - (found?.qty ?? 0));
+      if (found) return prev.map((i) => (i === found ? { ...i, qty: Math.min(i.qty + 1, maxForLine) } : i));
       return [...prev, { productId, size, qty: 1 }];
     });
     setCartOpen(true);
+    return true;
   };
+  // Quantidade na sacola também respeita o estoque: o "+" trava no
+  // máximo e, se tentarem passar, mostra o aviso em vez de somar.
   const setQty = (productId: number, size: Size, qty: number) => {
+    const product = byId.get(productId);
+    const stock = product?.stock ?? 0;
+    const otherQty = cart.reduce((s, i) => (i.productId === productId && i.size !== size ? s + i.qty : s), 0);
+    const maxForLine = Math.max(0, stock - otherQty);
+    if (qty > maxForLine) {
+      setCartNotice(product ? `Estoque máximo atingido — ${stockLabel(stock)} de "${product.name}".` : null);
+      qty = maxForLine;
+    } else {
+      setCartNotice(null);
+    }
     setCart((prev) => qty <= 0
       ? prev.filter((i) => !(i.productId === productId && i.size === size))
       : prev.map((i) => (i.productId === productId && i.size === size ? { ...i, qty } : i)));
@@ -499,7 +537,7 @@ export function App() {
 
             {category === "Conjuntos" ? (
               <ConjuntosVariants
-                products={products} onAdd={addToCart}
+                products={products} onAdd={addToCart} cart={cart}
                 favorites={favorites} onToggleFavorite={toggleFavorite} onView={recordRecent}
               />
             ) : (
@@ -515,6 +553,7 @@ export function App() {
                   {visible.map((product) => (
                     <ProductCard
                       key={product.id} product={product} onAdd={addToCart}
+                      inCartQty={qtyInCart(product.id)}
                       isFavorite={favorites.includes(product.id)}
                       onToggleFavorite={() => toggleFavorite(product.id)}
                       onView={() => recordRecent(product.slug)}
@@ -622,22 +661,34 @@ export function App() {
               <p className="py-10 text-[var(--dim)]">Sua sacola está vazia. As peças estão esgotadas por enquanto — volte em breve.</p>
             ) : (
               <>
+                {cartNotice && (
+                  <p role="alert" className="mt-4 rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-2.5 text-sm font-bold text-amber-300">
+                    {cartNotice}
+                  </p>
+                )}
                 <ul className="mt-4 space-y-4">
-                  {cartLines.map(({ item, product }) => (
+                  {cartLines.map(({ item, product }) => {
+                    // Máximo desta linha: estoque da peça menos os outros
+                    // tamanhos dela que já estão na sacola.
+                    const otherQty = cart.reduce((s, i) => (i.productId === item.productId && i.size !== item.size ? s + i.qty : s), 0);
+                    const atMax = item.qty >= Math.max(0, product.stock - otherQty);
+                    return (
                     <li key={`${item.productId}-${item.size}`} className="flex gap-3">
                       <img src={productImage(product)} alt={product.name} className="h-20 w-16 rounded-xl object-cover" />
                       <div className="flex-1">
                         <p className="font-bold text-white">{product.name}</p>
                         <p className="text-sm text-[var(--dim)]">Tamanho {item.size} · {formatPrice(product.priceCents)}</p>
+                        {atMax && <p className="mt-0.5 text-xs font-bold text-amber-300">{stockLabel(product.stock)}</p>}
                         <div className="mt-2 flex items-center gap-2">
                           <button type="button" aria-label="Diminuir quantidade" onClick={() => setQty(item.productId, item.size, item.qty - 1)} className="rounded-full border border-white/20 p-1.5 text-white"><Minus size={14} /></button>
                           <span className="min-w-6 text-center font-bold">{item.qty}</span>
-                          <button type="button" aria-label="Aumentar quantidade" onClick={() => setQty(item.productId, item.size, item.qty + 1)} className="rounded-full border border-white/20 p-1.5 text-white"><Plus size={14} /></button>
+                          <button type="button" aria-label="Aumentar quantidade" disabled={atMax} title={atMax ? stockLabel(product.stock) : undefined} onClick={() => setQty(item.productId, item.size, item.qty + 1)} className="rounded-full border border-white/20 p-1.5 text-white disabled:cursor-not-allowed disabled:opacity-40"><Plus size={14} /></button>
                           <button type="button" aria-label={`Remover ${product.name}`} onClick={() => setQty(item.productId, item.size, 0)} className="ml-auto p-1.5 text-red-400"><Trash2 size={16} /></button>
                         </div>
                       </div>
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
                 <div className="mt-6 flex items-center justify-between border-t border-white/10 pt-4 text-lg font-black text-white">
                   <span>Total</span><span>{formatPrice(cartTotal)}</span>
@@ -1047,9 +1098,10 @@ function HelpSections({ instagramHandle }: { instagramHandle: string }) {
  * as 5 cores têm produto real no backend; "em breve" só aparece se
  * o produto ainda não existir no banco (ex.: antes do deploy).
  */
-function ConjuntosVariants({ products, onAdd, favorites, onToggleFavorite, onView }: {
+function ConjuntosVariants({ products, onAdd, cart, favorites, onToggleFavorite, onView }: {
   products: Product[];
-  onAdd: (id: number, size: Size) => void;
+  onAdd: (id: number, size: Size) => boolean;
+  cart: CartItem[];
   favorites: number[];
   onToggleFavorite: (productId: number) => void;
   onView: (slug: string) => void;
@@ -1059,10 +1111,15 @@ function ConjuntosVariants({ products, onAdd, favorites, onToggleFavorite, onVie
   const [size, setSize] = useState<Size | null>(null);
   const [sizeError, setSizeError] = useState(false);
   const [shareFeedback, setShareFeedback] = useState("");
+  const [addFeedback, setAddFeedback] = useState("");
   const trackRef = useRef<HTMLDivElement>(null);
   const variant = CONJUNTO_VARIANTS.find((v) => v.id === variantId) ?? CONJUNTO_VARIANTS[0];
   const product = variant.productSlug ? products.find((p) => p.slug === variant.productSlug) : undefined;
   const soldOut = !product || product.stock <= 0;
+  // Quantidade deste conjunto já na sacola (todos os tamanhos): o
+  // botão trava quando chega no estoque da peça.
+  const inCartQty = product ? cart.reduce((s, i) => (i.productId === product.id ? s + i.qty : s), 0) : 0;
+  const atMax = !soldOut && !!product && inCartQty >= product.stock;
 
   const slides = [
     { label: "Foto do produto", src: variant.flat, zoom: false },
@@ -1104,7 +1161,10 @@ function ConjuntosVariants({ products, onAdd, favorites, onToggleFavorite, onVie
     if (!product || soldOut) return;
     if (!size) { setSizeError(true); return; }
     onView(product.slug);
-    onAdd(product.id, size);
+    // Cada peça entra respeitando o próprio estoque (onAdd trava no
+    // máximo); peça que já está no máximo fica de fora do look.
+    if (!onAdd(product.id, size)) setAddFeedback(`Estoque máximo atingido — ${product.stock === 1 ? "só 1 em estoque" : `só ${product.stock} em estoque`} de "${product.name}".`);
+    else setAddFeedback("");
     for (const piece of lookPieces) {
       if (piece.stock > 0) onAdd(piece.id, size);
     }
@@ -1195,7 +1255,7 @@ function ConjuntosVariants({ products, onAdd, favorites, onToggleFavorite, onVie
             <>
               <p className="mt-3 text-xl font-black text-white">{formatPrice(product.priceCents)}</p>
               <p className="mt-1 text-xs font-semibold text-sky-300">Preço único dos conjuntos: ao alterar o preço de um conjunto no painel, todos os conjuntos passam a custar o mesmo valor.</p>
-              <p className="text-sm text-[var(--dim)]">{product.name}{product.stock <= 0 ? " · Esgotado" : ` · ${product.stock} em estoque`}</p>
+              <p className="text-sm text-[var(--dim)]">{product.name}{product.stock <= 0 ? " · Esgotado" : product.stock === 1 ? " · Só 1 em estoque" : ` · ${product.stock} em estoque`}{inCartQty > 0 ? ` · ${inCartQty} na sacola` : ""}</p>
               <div className="mt-3 flex gap-2">
                 <button
                   type="button" onClick={() => onToggleFavorite(product.id)}
@@ -1217,16 +1277,18 @@ function ConjuntosVariants({ products, onAdd, favorites, onToggleFavorite, onVie
               <SizeSelector size={size} onPick={(s) => { setSize(s); setSizeError(false); }} showError={sizeError} label="Tamanho do conjunto" />
               <SizeGuide />
               <button
-                type="button" disabled={soldOut}
+                type="button" disabled={soldOut || atMax}
                 onClick={() => {
                   if (!size) { setSizeError(true); return; }
                   onView(product.slug);
-                  onAdd(product.id, size);
+                  if (!onAdd(product.id, size)) setAddFeedback(`Estoque máximo atingido — ${product.stock === 1 ? "só 1 em estoque" : `só ${product.stock} em estoque`} de "${product.name}".`);
+                  else setAddFeedback("");
                 }}
-                className={`mt-3 w-full rounded-xl py-3 text-sm font-black uppercase tracking-wide ${soldOut ? "cursor-not-allowed bg-red-600/15 text-red-400" : "bg-[var(--accent)] text-white"}`}
+                className={`mt-3 w-full rounded-xl py-3 text-sm font-black uppercase tracking-wide ${soldOut || atMax ? "cursor-not-allowed bg-red-600/15 text-red-400" : "bg-[var(--accent)] text-white"}`}
               >
-                {soldOut ? "Esgotado" : "Adicionar à sacola"}
+                {soldOut ? "Esgotado" : atMax ? "Estoque máximo atingido" : "Adicionar à sacola"}
               </button>
+              {addFeedback && <p role="alert" className="mt-2 text-sm font-bold text-amber-300">{addFeedback}</p>}
               {soldOut && <RestockAlertForm productSlug={product.slug} productName={product.name} />}
               {lookPieces.length > 0 && (
                 <div className="mt-4 rounded-2xl border border-white/10 bg-white/5 p-4" aria-label="Monte seu look">
@@ -1241,17 +1303,18 @@ function ConjuntosVariants({ products, onAdd, favorites, onToggleFavorite, onVie
                         <span className="flex-1 font-semibold text-white">{piece.name}</span>
                         <span className="font-bold text-white">{formatPrice(piece.priceCents)}</span>
                         <span className={`text-xs font-bold ${piece.stock > 0 ? "text-emerald-300" : "text-red-300"}`}>
-                          {piece.stock > 0 ? "em estoque" : "esgotado"}
+                          {piece.stock > 0 ? (piece.stock === 1 ? "só 1 em estoque" : "em estoque") : "esgotado"}
                         </span>
                       </li>
                     ))}
                   </ul>
                   <button
-                    type="button" disabled={soldOut} onClick={addLook}
-                    className={`mt-3 w-full rounded-xl py-3 text-sm font-black uppercase tracking-wide ${soldOut ? "cursor-not-allowed bg-white/5 text-[var(--dim)]" : "border border-sky-400/60 bg-sky-400/10 text-sky-300"}`}
+                    type="button" disabled={soldOut || atMax} onClick={addLook}
+                    className={`mt-3 w-full rounded-xl py-3 text-sm font-black uppercase tracking-wide ${soldOut || atMax ? "cursor-not-allowed bg-white/5 text-[var(--dim)]" : "border border-sky-400/60 bg-sky-400/10 text-sky-300"}`}
                   >
-                    Adicionar look
+                    {atMax ? "Estoque máximo atingido" : "Adicionar look"}
                   </button>
+                  {addFeedback && <p role="alert" className="mt-2 text-sm font-bold text-amber-300">{addFeedback}</p>}
                   {lookPieces.some((p) => p.stock <= 0) && (
                     <p className="mt-2 text-xs text-[var(--dim)]">Só entram na sacola as peças com estoque; as esgotadas ficam de fora do look.</p>
                   )}
@@ -1276,9 +1339,10 @@ function ConjuntosVariants({ products, onAdd, favorites, onToggleFavorite, onVie
   );
 }
 
-function ProductCard({ product, onAdd, isFavorite, onToggleFavorite, onView }: {
+function ProductCard({ product, onAdd, inCartQty, isFavorite, onToggleFavorite, onView }: {
   product: Product;
-  onAdd: (id: number, size: Size) => void;
+  onAdd: (id: number, size: Size) => boolean;
+  inCartQty: number;
   isFavorite: boolean;
   onToggleFavorite: () => void;
   onView: () => void;
@@ -1286,7 +1350,11 @@ function ProductCard({ product, onAdd, isFavorite, onToggleFavorite, onView }: {
   const [size, setSize] = useState<Size | null>(null);
   const [sizeError, setSizeError] = useState(false);
   const [shareFeedback, setShareFeedback] = useState("");
+  const [addFeedback, setAddFeedback] = useState("");
   const soldOut = product.stock <= 0;
+  // Trava no estoque: com 1 em estoque e 1 já na sacola, o botão
+  // vira "Estoque máximo atingido" em vez de somar de novo.
+  const atMax = !soldOut && inCartQty >= product.stock;
   // Óculos / Lupas não têm grade P–GG: tamanho único, sem seletor.
   const isGlasses = product.category === "Óculos";
   const grayscale = product.slug.endsWith("cinza-preto") || product.slug.endsWith("preta-branca") || product.slug.endsWith("preto-cinza");
@@ -1328,6 +1396,12 @@ function ProductCard({ product, onAdd, isFavorite, onToggleFavorite, onView }: {
         <h3 className="min-h-11 font-bold leading-snug text-white">{product.name}</h3>
         <p className="mt-1 line-clamp-2 min-h-10 text-sm text-[var(--dim)]">{product.description}</p>
         <p className="mt-3 text-xl font-black text-white">{formatPrice(product.priceCents)}</p>
+        {!soldOut && product.stock === 1 && (
+          <p className="mt-1 text-xs font-bold text-amber-300">Só 1 em estoque{inCartQty > 0 ? " · já está na sua sacola" : ""}</p>
+        )}
+        {!soldOut && product.stock > 1 && inCartQty > 0 && (
+          <p className="mt-1 text-xs font-bold text-sky-300">{inCartQty} na sacola · {product.stock} em estoque</p>
+        )}
         <div className="mt-auto pt-1">
         {isGlasses ? (
           <p className="mt-3 rounded-lg border border-white/15 bg-white/5 px-3 py-2.5 text-sm font-bold text-white">
@@ -1340,16 +1414,18 @@ function ProductCard({ product, onAdd, isFavorite, onToggleFavorite, onView }: {
           </>
         )}
         <button
-          type="button" disabled={soldOut}
+          type="button" disabled={soldOut || atMax}
           onClick={() => {
             if (!isGlasses && !size) { setSizeError(true); return; }
             onView();
-            onAdd(product.id, isGlasses ? "Único" : size as Size);
+            if (!onAdd(product.id, isGlasses ? "Único" : size as Size)) setAddFeedback(`Estoque máximo atingido — ${product.stock === 1 ? "só 1 em estoque" : `só ${product.stock} em estoque`}.`);
+            else setAddFeedback("");
           }}
-          className={`mt-3 w-full rounded-xl py-3 text-sm font-black uppercase tracking-wide transition ${soldOut ? "cursor-not-allowed bg-red-600/15 text-red-400" : "bg-[var(--accent)] text-white shadow-md shadow-blue-900/40 hover:bg-blue-600"}`}
+          className={`mt-3 w-full rounded-xl py-3 text-sm font-black uppercase tracking-wide transition ${soldOut || atMax ? "cursor-not-allowed bg-red-600/15 text-red-400" : "bg-[var(--accent)] text-white shadow-md shadow-blue-900/40 hover:bg-blue-600"}`}
         >
-          {soldOut ? "Esgotado" : "Adicionar à sacola"}
+          {soldOut ? "Esgotado" : atMax ? "Estoque máximo atingido" : "Adicionar à sacola"}
         </button>
+        {addFeedback && <p role="alert" className="mt-2 text-sm font-bold text-amber-300">{addFeedback}</p>}
         {soldOut && <RestockAlertForm productSlug={product.slug} productName={product.name} />}
         <button
           type="button"
@@ -1420,11 +1496,11 @@ function friendlyCheckoutError(error: unknown): string {
   const message = error instanceof Error ? error.message : "";
   const friendlyPrefixes = [
     "Confira", "Sua sacola", "Pagamento não aprovado", "Não foi possível concluir",
-    "Cartão não reconhecido", "Os campos seguros",
+    "Cartão não reconhecido", "Os campos seguros", "Só ",
   ];
   if (friendlyPrefixes.some((prefix) => message.startsWith(prefix))) return message;
   // Avisos do servidor que ajudam o cliente e não expõem nada técnico.
-  if (message.includes("está esgotado") || message.includes("sem preço definido") || message.includes("não existe mais")) {
+  if (message.includes("está esgotado") || message.includes("em estoque") || message.includes("sem preço definido") || message.includes("não existe mais")) {
     return message;
   }
   return FRIENDLY_CHECKOUT_ERROR;
@@ -1760,6 +1836,23 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
     event.preventDefault();
     setError("");
     if (lines.length === 0) { setError("Sua sacola está vazia — as peças estão esgotadas por enquanto."); return; }
+    // Última checagem no cliente antes de criar o pedido: o estoque
+    // pode ter mudado desde que a peça entrou na sacola (a sacola
+    // salva no navegador é antiga). O servidor revalida de qualquer
+    // forma e é ele quem decide — isto só evita o cliente preencher
+    // tudo para descobrir no fim.
+    {
+      const totalByProduct = new Map<number, number>();
+      for (const { item } of lines) totalByProduct.set(item.productId, (totalByProduct.get(item.productId) ?? 0) + item.qty);
+      const over = [...totalByProduct.entries()]
+        .map(([id, qty]) => ({ product: lines.find((l) => l.item.productId === id)?.product, qty }))
+        .find(({ product, qty }) => product && qty > product.stock);
+      if (over?.product) {
+        const p = over.product;
+        setError(p.stock <= 0 ? `"${p.name}" está esgotado.` : `Só ${p.stock} ${p.stock === 1 ? "unidade" : "unidades"} em estoque de "${p.name}" — ajuste a quantidade na sacola.`);
+        return;
+      }
+    }
     if (onlyDigits(form.cpf).length !== 11) { setError("Confira o CPF: são 11 números."); return; }
     setSubmitting(true);
     try {
