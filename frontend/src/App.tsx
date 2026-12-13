@@ -2649,6 +2649,7 @@ function RestockAlertsPanel({ products }: { products: Product[] }) {
 function OwnerPanel({ products, onBack }: { products: Product[]; onBack: () => void }) {
   const queryClient = useQueryClient();
   const orders = useQuery({ queryKey: ["orders"], queryFn: () => api.listOrders() });
+  const emailDiag = useQuery({ queryKey: ["email-diag"], queryFn: () => api.emailDiagnostics() });
   const [drafts, setDrafts] = useState<Record<number, { price: string; stock: string }>>({});
   const [notice, setNotice] = useState("");
   const save = useMutation({
@@ -2713,10 +2714,16 @@ function OwnerPanel({ products, onBack }: { products: Product[]; onBack: () => v
         })}
       </div>
 
-      <h3 className="font-display mt-12 text-2xl italic text-white">PEDIDOS</h3>
+      <h3 className="font-display mt-12 text-2xl italic text-white">PEDIDOS {orders.data ? `(${orders.data.orders.length})` : ""}</h3>
       {orders.isPending && <p className="mt-3 text-[var(--dim)]">Carregando pedidos…</p>}
-      {orders.error && <p role="alert" className="mt-3 rounded-xl bg-red-600/15 p-3 text-sm font-semibold text-red-300">Não foi possível carregar os pedidos. Confira o token do dono (botão “Sou o dono” no topo) e tente de novo.</p>}
+      {orders.error && <p role="alert" className="mt-3 rounded-xl bg-red-600/15 p-3 text-sm font-semibold text-red-300">Não foi possível carregar os pedidos: {orders.error instanceof Error ? orders.error.message : "erro desconhecido"}. Confira o token do dono (botão “Sou o dono” no topo) e tente de novo.</p>}
       {orders.data?.orders.length === 0 && <p className="mt-3 text-[var(--dim)]">Nenhum pedido ainda.</p>}
+      {emailDiag.data && (
+        <p className="mt-3 rounded-xl bg-sky-400/10 p-3 text-sm text-sky-200">
+          <strong>Diagnóstico do e-mail:</strong> chave do Resend {emailDiag.data.resendKeyConfigured ? "configurada" : "NÃO configurada no Render"} · e-mail do dono {emailDiag.data.ownerEmailConfigured ? "configurado" : "NÃO configurado no Render"} · remetente em uso: {emailDiag.data.from}.{" "}
+          Atenção: o remetente de teste onboarding@resend.dev só entrega para o próprio e-mail da conta Resend — para o cliente receber, é preciso verificar um domínio próprio no Resend e usar um endereço dele como remetente.
+        </p>
+      )}
       <div className="mt-4 space-y-3">
         {orders.data?.orders.map((o) => (
           <article key={o.code} className="rounded-3xl border border-white/10 bg-[#0d1220]/90 p-4 text-sm">
