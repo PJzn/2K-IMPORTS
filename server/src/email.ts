@@ -23,16 +23,16 @@ export function confirmationEmailHtml(opts: {
 }
 
 // Remetente do e-mail de confirmação.
-// O domínio próprio (loja@2kimports.com / loja@seudominio.com) NÃO está
-// verificado no Resend, e o Resend rejeita enviar a partir de domínio
-// não verificado — foi por isso que nenhum e-mail chegou (nem cliente,
-// nem dono) após o Pix aprovado. Até o domínio ser verificado no
-// Resend, o envio tem que sair do remetente de teste da própria Resend:
-// onboarding@resend.dev (domínio verificado por eles, aceito por
-// qualquer destinatário no plano gratuito). Se o dono verificar o
-// domínio 2kimports.com no Resend e quiser usar loja@2kimports.com,
-// basta trocar RESEND_FROM no Render — esta função só desvia os
-// remetentes sabidamente não verificados.
+// ATENÇÃO — o remetente de teste onboarding@resend.dev é só para
+// testes: o Resend só entrega e-mails dele para o próprio endereço da
+// conta Resend. Qualquer outro destinatário (cliente ou dono, se for
+// outro e-mail) é recusado com 403 "You can only send testing emails
+// to your own email address". Foi por isso que o e-mail continuou sem
+// chegar mesmo depois de trocar o remetente: não basta trocar o "de",
+// tem que verificar um domínio próprio no Resend (resend.com/domains)
+// e usar um endereço desse domínio como remetente. Até lá, nenhum
+// cliente recebe a confirmação — o erro exato fica gravado no pedido
+// (emailNoticeDetail) e aparece no painel do dono.
 const SAFE_FROM = "2K Imports <onboarding@resend.dev>";
 const UNVERIFIED_FROM = /seudominio\.com|2kimports\.com/i;
 export function resolveFrom(): string {
