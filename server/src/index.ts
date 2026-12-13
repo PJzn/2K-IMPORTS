@@ -329,6 +329,22 @@ try {
   console.error("Falha ao garantir novos produtos avulsos e óculos:", e);
 }
 
+// 4 novos casacos (migração 0010): garante os produtos no banco ao
+// vivo, idempotente por slug. Preço R$ 274,90 (mesmo dos casacos já à
+// venda, placeholder — o dono define o preço real no painel),
+// estoque 0 — o dono libera cada peça no painel.
+const NEW_CASACOS = [
+  { slug: "casaco-cinza-rosa", name: "Casaco Syna World Cinza/Rosa", category: "Casacos", description: "Moletom com capuz cinza, logo Syna World rosa no capuz e cordão rosa.", priceCents: 27490, stock: 0, imageKey: "casaco-cinza-rosa", sort: 17 },
+  { slug: "casaco-branco", name: "Casaco Syna World Branco", category: "Casacos", description: "Moletom com capuz branco, logo Syna World preto no peito.", priceCents: 27490, stock: 0, imageKey: "casaco-branco", sort: 18 },
+  { slug: "casaco-puffer-preto", name: "Casaco Puffer Syna World Preto/Menta", category: "Casacos", description: "Jaqueta puffer preta com mangas menta e logo Syna World menta no capuz.", priceCents: 27490, stock: 0, imageKey: "casaco-puffer-preto", sort: 19 },
+  { slug: "casaco-azul", name: "Casaco Syna World Azul", category: "Casacos", description: "Moletom com capuz azul royal, logo Syna World branco no peito.", priceCents: 27490, stock: 0, imageKey: "casaco-azul", sort: 20 },
+];
+try {
+  await db.insert(products).values(NEW_CASACOS).onConflictDoNothing();
+} catch (e) {
+  console.error("Falha ao garantir novos casacos:", e);
+}
+
 // Mover Blusas -> Casacos (migração 0009, pedido do dono): aplica no
 // banco ao vivo na subida, idempotente — só afeta linhas ainda em
 // 'Blusas'. Nomes, preços, estoques e imagens não mudam.
