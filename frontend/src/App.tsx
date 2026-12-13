@@ -26,6 +26,15 @@ import modeloPretoBranco from "./assets/modelo-preto-branco.webp";
 import oculosPrataImg from "./assets/oculos-prata.webp";
 import oculosDouradoImg from "./assets/oculos-dourado.webp";
 import oculosPretoImg from "./assets/oculos-preto.webp";
+// 4 novos casacos (fotos enviadas pelo dono). Cinza/rosa, puffer e azul
+// foram compostos sobre o gradiente escuro da loja (#0d1220 -> preto),
+// igual aos casacos que já estavam no site; o branco ficou com a foto
+// original, pois o moletom branco é indistinguível do fundo branco e
+// recortar o fundo apagaria a peça.
+import casacoCinzaRosaImg from "./assets/casaco-cinza-rosa.jpg";
+import casacoBrancoImg from "./assets/casaco-branco.jpg";
+import casacoPufferPretoImg from "./assets/casaco-puffer-preto.jpg";
+import casacoAzulImg from "./assets/casaco-azul.jpg";
 // Vídeo promocional (vertical 9:16, sem som): clips gerados para a loja,
 // comprimidos para ~1–2,5 MB cada. Não há música embutida no vídeo.
 import promo1Video from "./assets/promo1.mp4";
@@ -41,6 +50,8 @@ const IMAGES: Record<string, string> = {
   "conjunto-preto": conjuntoPretoFlat, "conjunto-branco-azul": conjuntoBrancoAzulFlat,
   "conjunto-preto-branco": conjuntoPretoBrancoFlat,
   "oculos-prata": oculosPrataImg, "oculos-dourado": oculosDouradoImg, "oculos-preto": oculosPretoImg,
+  "casaco-cinza-rosa": casacoCinzaRosaImg, "casaco-branco": casacoBrancoImg,
+  "casaco-puffer-preto": casacoPufferPretoImg, "casaco-azul": casacoAzulImg,
 };
 // Foto de identificação de cada produto: cada conjunto aparece com a
 // sua foto chapada (a cor certa), não com a foto genérica de conjunto.
@@ -53,6 +64,8 @@ function productImage(p: { slug: string; imageKey: string }): string {
     "conjunto-azul-preto": conjuntoAzulFlat, "conjunto-rosa": conjuntoRosaFlat,
     "conjunto-cinza-preto": conjuntoPretoFlat, "conjunto-branco-azul": conjuntoBrancoAzulFlat,
     "conjunto-preto-branco": conjuntoPretoBrancoFlat,
+    "casaco-cinza-rosa": casacoCinzaRosaImg, "casaco-branco": casacoBrancoImg,
+    "casaco-puffer-preto": casacoPufferPretoImg, "casaco-azul": casacoAzulImg,
   };
   return bySlug[p.slug] ?? IMAGES[p.imageKey] ?? IMAGES.conjunto;
 }
