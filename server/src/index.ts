@@ -12,7 +12,7 @@ import { db } from "./db";
 import { orderItems, orders, products, restockAlerts, storeSettings } from "./schema";
 import { cancelPayment, createPayment, getPayment } from "./mercadopago";
 import { confirmationEmailHtml, resolveFrom, sendConfirmationEmail } from "./email";
-import { calcFreight, DEFAULT_FREIGHT_RATE_CENTS_PER_KM, DEFAULT_PREMIUM_RATE_CENTS_PER_KM, DEFAULT_STANDARD_RATE_CENTS_PER_KM, ORIGIN_CEP, ORIGIN_LABEL, type DeliveryOptionId } from "./freight";
+import { calcFreight, DEFAULT_FREIGHT_RATE_CENTS_PER_KM, DEFAULT_PREMIUM_RATE_CENTS_PER_KM, DEFAULT_STANDARD_RATE_CENTS_PER_KM, ORIGIN_CEP, type DeliveryOptionId } from "./freight";
 
 const PORT = Number(process.env.PORT || 3000);
 const PAYMENT_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutos
@@ -21,7 +21,7 @@ const isOwner = (req: Request) =>
   (req.headers.get("x-admin-token") || "") === (process.env.ADMIN_TOKEN || "") &&
   !!process.env.ADMIN_TOKEN;
 
-const FREIGHT_NOTE = "Frete calculado no checkout por CEP: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias), a partir do CEP 20770-240, nº 281.";
+const FREIGHT_NOTE = "Frete calculado no checkout pelo seu CEP. Enviado do RJ: no Rio de Janeiro, Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias). Fora do RJ, frete fixo de R$ 30,00 nas duas opções.";
 
 // CPF: 11 dígitos, rejeita todos iguais e valida os 2 dígitos verificadores.
 function isValidCpf(raw: string): boolean {
@@ -230,7 +230,7 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
   },
   async getSettings() {
     const [s] = await db.select().from(storeSettings).where(eq(storeSettings.id, 1));
-    return json({ instagramHandle: s?.instagramHandle ?? "@2kimports_reserva", shippingNote: s?.shippingNote ?? FREIGHT_NOTE, freeShippingThresholdCents: s?.freeShippingThresholdCents ?? null, freightRateCentsPerKm: s?.freightRateCentsPerKm ?? DEFAULT_FREIGHT_RATE_CENTS_PER_KM, standardRateCentsPerKm: s?.standardRateCentsPerKm ?? DEFAULT_STANDARD_RATE_CENTS_PER_KM, premiumRateCentsPerKm: s?.premiumRateCentsPerKm ?? DEFAULT_PREMIUM_RATE_CENTS_PER_KM, originCep: s?.originCep ?? "20770-240", freightOrigin: ORIGIN_LABEL, maintenanceMode: (s?.maintenanceMode ?? 0) === 1 });
+    return json({ instagramHandle: s?.instagramHandle ?? "@2kimports_reserva", shippingNote: s?.shippingNote ?? FREIGHT_NOTE, freeShippingThresholdCents: s?.freeShippingThresholdCents ?? null, freightRateCentsPerKm: s?.freightRateCentsPerKm ?? DEFAULT_FREIGHT_RATE_CENTS_PER_KM, standardRateCentsPerKm: s?.standardRateCentsPerKm ?? DEFAULT_STANDARD_RATE_CENTS_PER_KM, premiumRateCentsPerKm: s?.premiumRateCentsPerKm ?? DEFAULT_PREMIUM_RATE_CENTS_PER_KM, maintenanceMode: (s?.maintenanceMode ?? 0) === 1 });
   },
   // Modo manutenção: só o dono (ADMIN_TOKEN) liga/desliga. O frontend
   // lê a flag no getSettings e mostra a página de manutenção quando ON.
@@ -251,9 +251,9 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
     return json({ ok: true });
   },
   // Frete por CEP: público (o checkout consulta ao digitar o CEP).
-  // ViaCEP + Nominatim + R$ 1,30/km (Padrão, até 15 dias) ou R$ 1,70/km
-  // (Premium, até 9 dias) a partir do CEP 20770-240, nº 281 — ver
-  // freight.ts para o método (linha reta × 1,3, distância exata).
+  // Duas zonas pela UF do destino: RJ por km (Padrão R$ 1,30/km até
+  // 15 dias / Premium R$ 1,70/km até 9 dias); fora do RJ, frete fixo
+  // de R$ 30,00 nas duas opções — ver freight.ts.
   async calcFreight(_req, body) {
     const { cep, subtotalCents } = z.object({ cep: z.string(), subtotalCents: z.number().int().min(0).max(100000000).optional().default(0) }).parse(body);
     const [s] = await db.select().from(storeSettings).where(eq(storeSettings.id, 1));
@@ -337,8 +337,7 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
         return bad(`Só ${p.stock} ${p.stock === 1 ? "unidade" : "unidades"} em estoque de "${p.name}" — ajuste a quantidade na sacola.`, 400);
     }
     // FRETE — calculado AQUI no servidor, a partir do CEP do pedido
-    // (Padrão R$ 1,30/km até 15 dias, ou Premium R$ 1,70/km até 9 dias,
-    // a partir do CEP 20770-240, nº 281 — ver freight.ts). O valor que
+    // (RJ por km, fora do RJ fixo R$ 30,00 — ver freight.ts). O valor que
     // o frontend mostra é só uma prévia: o total cobrado é produtos +
     // frete recalculado com a opção escolhida, nunca o valor enviado
     // pelo cliente. Se o frete não puder ser calculado, o pedido nem
@@ -583,7 +582,7 @@ try {
 }
 
 try {
-  await db.run(sql`CREATE TABLE IF NOT EXISTS store_settings (id INTEGER PRIMARY KEY, instagram_handle TEXT NOT NULL DEFAULT '@2kimports_reserva', shipping_note TEXT NOT NULL DEFAULT 'Frete calculado no checkout por CEP: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias), a partir do CEP 20770-240, nº 281.', free_shipping_threshold_cents INTEGER, freight_rate_cents_per_km INTEGER NOT NULL DEFAULT 130, standard_rate_cents_per_km INTEGER NOT NULL DEFAULT 130, premium_rate_cents_per_km INTEGER NOT NULL DEFAULT 170, origin_cep TEXT NOT NULL DEFAULT '20770-240', maintenance_mode INTEGER NOT NULL DEFAULT 0)`);
+  await db.run(sql`CREATE TABLE IF NOT EXISTS store_settings (id INTEGER PRIMARY KEY, instagram_handle TEXT NOT NULL DEFAULT '@2kimports_reserva', shipping_note TEXT NOT NULL DEFAULT 'Frete calculado no checkout pelo seu CEP. Enviado do RJ: no Rio de Janeiro, Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias). Fora do RJ, frete fixo de R$ 30,00 nas duas opções.', free_shipping_threshold_cents INTEGER, freight_rate_cents_per_km INTEGER NOT NULL DEFAULT 130, standard_rate_cents_per_km INTEGER NOT NULL DEFAULT 130, premium_rate_cents_per_km INTEGER NOT NULL DEFAULT 170, origin_cep TEXT NOT NULL DEFAULT '20770-240', maintenance_mode INTEGER NOT NULL DEFAULT 0)`);
   // ALTERs ANTES do insert: o drizzle insere TODAS as colunas do schema
   // — se a tabela antiga não tiver as colunas novas, o insert falha e
   // o catch externo pula os ALTERs para sempre (foi o que quebrou o
@@ -597,13 +596,13 @@ try {
   // migração manual. Padrão 0 (desligado) — a loja abre normalmente.
   try { await db.run(sql`ALTER TABLE store_settings ADD COLUMN maintenance_mode INTEGER NOT NULL DEFAULT 0`); } catch {}
   await db.insert(storeSettings).values({ id: 1 }).onConflictDoNothing();
-  // Aviso de frete: atualiza os textos antigos para o novo (duas opções
-  // de entrega a partir do CEP 20770-240, nº 281).
+  // Aviso de frete: atualiza os textos antigos para o novo (duas zonas:
+  // RJ por km, fora do RJ fixo R$ 30,00; enviado do RJ, sem endereço).
   await db.run(sql`UPDATE store_settings SET shipping_note = ${FREIGHT_NOTE} WHERE id = 1 AND shipping_note IN ('Frete calculado no checkout por CEP.', 'Entrega para todo o Brasil — o valor do frete é combinado após o pedido, sem cobrança no checkout.', 'Frete calculado no checkout por CEP: R$ 1,30 por km a partir de Cascadura, Rio de Janeiro.')`);
   // Corrige o CEP de origem salvo no banco (27700-240, Vassouras) para o
   // certo (20770-240, Todos os Santos, RJ) — migração 0013, idempotente.
   await db.run(sql`UPDATE store_settings SET origin_cep = '20770-240' WHERE id = 1 AND origin_cep = '27700-240'`);
-  await db.run(sql`UPDATE store_settings SET shipping_note = ${FREIGHT_NOTE} WHERE id = 1 AND shipping_note LIKE '%27700-240%'`);
+  await db.run(sql`UPDATE store_settings SET shipping_note = ${FREIGHT_NOTE} WHERE id = 1 AND (shipping_note LIKE '%20770-240%' OR shipping_note LIKE '%27700-240%' OR shipping_note LIKE '%Cascadura%')`);
 } catch (e) {
   console.error("Falha ao garantir store_settings:", e);
 }
