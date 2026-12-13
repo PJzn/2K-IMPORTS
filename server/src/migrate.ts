@@ -4,7 +4,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { client } from "./db";
 
-const files = readdirSync("drizzle").filter((f) => /^000[2-9]_.*\.sql$/.test(f)).sort();
+const files = readdirSync("drizzle").filter((f) => /^00(0[2-9]|10)_.*\.sql$/.test(f)).sort();
 for (const f of files) {
   // Remove comentários de linha (que podem conter ";") antes de executar.
   const sql = readFileSync(`drizzle/${f}`, "utf8")
