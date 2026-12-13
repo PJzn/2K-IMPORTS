@@ -107,7 +107,7 @@ type SortOrder = "recentes" | "menor-preco" | "maior-preco";
 
 const FAVORITES_KEY = "imports-favorites";
 const RECENT_KEY = "imports-recent";
-const DEFAULT_SHIPPING_NOTE = "Frete calculado no checkout por CEP: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias), a partir do CEP 27700-240, nº 281.";
+const DEFAULT_SHIPPING_NOTE = "Frete calculado no checkout por CEP: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias), a partir do CEP 20770-240, nº 281.";
 const DEFAULT_INSTAGRAM_HANDLE = "@2kimports_reserva"; // o dono pode trocar no painel da loja
 const DEFAULT_SETTINGS: StoreSettings = {
   instagramHandle: DEFAULT_INSTAGRAM_HANDLE,
@@ -116,8 +116,8 @@ const DEFAULT_SETTINGS: StoreSettings = {
   freightRateCentsPerKm: 130,
   standardRateCentsPerKm: 130,
   premiumRateCentsPerKm: 170,
-  originCep: "27700-240",
-  freightOrigin: "CEP 27700-240, nº 281",
+  originCep: "20770-240",
+  freightOrigin: "CEP 20770-240, nº 281",
 };
 
 function readIdList(key: string): number[] {
@@ -553,7 +553,7 @@ export function App() {
                 <span>{settings.shippingNote || DEFAULT_SHIPPING_NOTE}</span>
                 {/* Frete por CEP: Padrão R$ 1,30/km (até 15 dias) ou
                     Premium R$ 1,70/km (até 9 dias), a partir do CEP
-                    27700-240, nº 281 — calculado no checkout. Se o dono
+                    20770-240, nº 281 — calculado no checkout. Se o dono
                     configurar frete grátis acima de um valor no painel,
                     ele vale. */}
               </p>
@@ -1142,7 +1142,7 @@ function HelpSections({ instagramHandle }: { instagramHandle: string }) {
         <summary className={summaryCls}>Dúvidas frequentes (FAQ)</summary>
         <div className={textCls}>
           <p><strong className="text-white">Como escolho o tamanho?</strong> As peças vão de P a GG. Toque em “Guia de medidas” ao lado dos tamanhos para ver a tabela aproximada em cm.</p>
-          <p className="mt-2"><strong className="text-white">Como recebo meu pedido?</strong> Enviamos para o endereço do checkout. O frete é calculado no checkout pelo seu CEP, a partir do CEP 27700-240, nº 281: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias). Você escolhe a opção no checkout.</p>
+          <p className="mt-2"><strong className="text-white">Como recebo meu pedido?</strong> Enviamos para o endereço do checkout. O frete é calculado no checkout pelo seu CEP, a partir do CEP 20770-240, nº 281: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias). Você escolhe a opção no checkout.</p>
           <p className="mt-2"><strong className="text-white">Como pago?</strong> No checkout da própria loja: Pix, cartão de crédito em até 12x ou débito. O pagamento é processado pelo Mercado Pago, por trás, sem sair da loja.</p>
           <p className="mt-2"><strong className="text-white">Quanto tempo tenho para pagar no Pix?</strong> 5 minutos a partir do momento em que o QR Code aparece na tela. Acabou o tempo sem pagamento, o pedido é cancelado e a peça volta ao estoque.</p>
           <p className="mt-2"><strong className="text-white">Posso trocar?</strong> Sim, em até 7 dias por arrependimento (CDC), com a peça sem uso e com etiqueta. Troca por tamanho ou defeito também é possível — fale com a loja pelo Instagram {instagramHandle}.</p>
@@ -1153,7 +1153,7 @@ function HelpSections({ instagramHandle }: { instagramHandle: string }) {
         <summary className={summaryCls}>Entrega</summary>
         <p className={textCls}>
           Enviamos para todo o Brasil. O frete é calculado no checkout pelo seu CEP, a partir do
-          CEP 27700-240, nº 281, e já vem somado ao total do pedido. Você escolhe: Entrega Padrão
+          CEP 20770-240, nº 281, e já vem somado ao total do pedido. Você escolhe: Entrega Padrão
           R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias). Assim que o pedido
           sai, você acompanha o status pelo código do pedido aqui na loja.
         </p>
@@ -1805,7 +1805,7 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
   const [cepStatus, setCepStatus] = useState<"idle" | "loading" | "found" | "notfound" | "error">("idle");
   const cepAbort = useRef<AbortController | null>(null);
   const cepFetched = useRef("");
-  // Frete (duas opções a partir do CEP 27700-240, nº 281): calculado
+  // Frete (duas opções a partir do CEP 20770-240, nº 281): calculado
   // pelo servidor ao digitar o CEP completo. O valor aqui é só a prévia
   // — o total cobrado é recalculado no servidor em createOrder, então o
   // cliente não consegue alterar o frete. Sem CEP válido, não há frete
@@ -2348,7 +2348,7 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
               </div>
             )}
             {freightStatus === "idle" && (
-              <p className="text-xs font-semibold text-[var(--dim)]">Frete: digite o CEP no endereço para ver as opções — Padrão R$ 1,30/km (até 15 dias) ou Premium R$ 1,70/km (até 9 dias), a partir do CEP 27700-240, nº 281.</p>
+              <p className="text-xs font-semibold text-[var(--dim)]">Frete: digite o CEP no endereço para ver as opções — Padrão R$ 1,30/km (até 15 dias) ou Premium R$ 1,70/km (até 9 dias), a partir do CEP 20770-240, nº 281.</p>
             )}
             {freight?.freeShipping && (
               <p className="text-xs font-semibold text-emerald-300">Frete grátis — pedido acima do valor mínimo configurado.</p>
@@ -2780,7 +2780,7 @@ function StoreSettingsPanel() {
   const [freightRate, setFreightRate] = useState("1,30");
   const [standardRate, setStandardRate] = useState("1,30");
   const [premiumRate, setPremiumRate] = useState("1,70");
-  const [originCep, setOriginCep] = useState("27700-240");
+  const [originCep, setOriginCep] = useState("20770-240");
   const [loaded, setLoaded] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
   const [saveError, setSaveError] = useState("");
@@ -2809,7 +2809,7 @@ function StoreSettingsPanel() {
           ? (query.data.premiumRateCentsPerKm / 100).toFixed(2).replace(".", ",")
           : "1,70",
       );
-      setOriginCep(query.data.originCep || "27700-240");
+      setOriginCep(query.data.originCep || "20770-240");
       setLoaded(true);
     }
   }, [query.data, loaded]);
@@ -2872,7 +2872,7 @@ function StoreSettingsPanel() {
             <label className="text-sm font-bold text-white">
               Aviso de frete
               <input
-                aria-label="Aviso de frete" placeholder="Frete calculado no checkout por CEP: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias), a partir do CEP 27700-240, nº 281."
+                aria-label="Aviso de frete" placeholder="Frete calculado no checkout por CEP: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias), a partir do CEP 20770-240, nº 281."
                 className={`${inputCls} mt-1 w-full`} value={shippingNote}
                 onChange={(e) => setShippingNote(e.target.value)}
               />
