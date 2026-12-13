@@ -22,18 +22,43 @@ export function confirmationEmailHtml(opts: {
 <p style="color:#666;font-size:13px">Obrigado por comprar na 2K Imports.</p></div></div></body></html>`;
 }
 
+// Remetente do e-mail de confirmação.
+// O domínio próprio (loja@2kimports.com / loja@seudominio.com) NÃO está
+// verificado no Resend, e o Resend rejeita enviar a partir de domínio
+// não verificado — foi por isso que nenhum e-mail chegou (nem cliente,
+// nem dono) após o Pix aprovado. Até o domínio ser verificado no
+// Resend, o envio tem que sair do remetente de teste da própria Resend:
+// onboarding@resend.dev (domínio verificado por eles, aceito por
+// qualquer destinatário no plano gratuito). Se o dono verificar o
+// domínio 2kimports.com no Resend e quiser usar loja@2kimports.com,
+// basta trocar RESEND_FROM no Render — esta função só desvia os
+// remetentes sabidamente não verificados.
+const SAFE_FROM = "2K Imports <onboarding@resend.dev>";
+const UNVERIFIED_FROM = /seudominio\.com|2kimports\.com/i;
+export function resolveFrom(): string {
+  const configured = (process.env.RESEND_FROM || "").trim();
+  if (!configured || UNVERIFIED_FROM.test(configured)) return SAFE_FROM;
+  return configured;
+}
+
 export async function sendConfirmationEmail(opts: {
   to: string; subject: string; html: string;
 }): Promise<{ sent: boolean; detail: string }> {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) return { sent: false, detail: "RESEND_API_KEY não configurado" };
-  const from = process.env.RESEND_FROM || "2K Imports <loja@seudominio.com>";
+  const from = resolveFrom();
   try {
     const resend = new Resend(apiKey);
-    const { error } = await resend.emails.send({ from, to: opts.to, subject: opts.subject, html: opts.html });
-    if (error) return { sent: false, detail: String(error.message || error) };
-    return { sent: true, detail: "enviado via Resend" };
+    const { data, error } = await resend.emails.send({ from, to: opts.to, subject: opts.subject, html: opts.html });
+    if (error) {
+      const full = JSON.stringify(error);
+      console.error("Resend error:", full, "from:", from, "to:", opts.to);
+      return { sent: false, detail: `Resend recusou o envio (de: ${from}): ${error.message || full}` };
+    }
+    return { sent: true, detail: `enviado via Resend (de: ${from}, id: ${data?.id ?? "?"})` };
   } catch (e: any) {
-    return { sent: false, detail: String(e?.message || e) };
+    const msg = String(e?.message || e);
+    console.error("Resend error:", msg, "from:", from, "to:", opts.to);
+    return { sent: false, detail: `Resend falhou (de: ${from}): ${msg}` };
   }
 }
