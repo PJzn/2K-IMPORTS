@@ -69,7 +69,7 @@ function productImage(p: { slug: string; imageKey: string }): string {
   };
   return bySlug[p.slug] ?? IMAGES[p.imageKey] ?? IMAGES.conjunto;
 }
-const CATEGORIES = ["Tudo", "Conjuntos", "Blusas", "Calças", "Casacos", "Shorts", "Óculos"] as const;
+const CATEGORIES = ["Tudo", "Conjuntos", "Calças", "Casacos", "Shorts", "Óculos"] as const; // "Blusas" saiu: vazia desde a migração 0009 (Blusas -> Casacos).
 /** Rótulo exibido na aba e no título da seção (a categoria no banco é "Óculos"). */
 const CATEGORY_LABELS: Record<string, string> = { "Óculos": "Óculos / Lupas" };
 const categoryLabel = (c: string) => CATEGORY_LABELS[c] ?? c;
@@ -107,12 +107,12 @@ type SortOrder = "recentes" | "menor-preco" | "maior-preco";
 
 const FAVORITES_KEY = "imports-favorites";
 const RECENT_KEY = "imports-recent";
-const DEFAULT_SHIPPING_NOTE = "Frete calculado no checkout por CEP";
+const DEFAULT_SHIPPING_NOTE = "Entrega para todo o Brasil — o valor do frete é combinado após o pedido, sem cobrança no checkout.";
 const DEFAULT_INSTAGRAM_HANDLE = "@2kimports_reserva"; // o dono pode trocar no painel da loja
 const DEFAULT_SETTINGS: StoreSettings = {
   instagramHandle: DEFAULT_INSTAGRAM_HANDLE,
   shippingNote: DEFAULT_SHIPPING_NOTE,
-  freeShippingAboveCents: null,
+  freeShippingThresholdCents: null,
 };
 
 function readIdList(key: string): number[] {
@@ -165,7 +165,7 @@ function orderStatusLabel(order: { status: string; paymentStatus: string }): str
 }
 
 function formatPrice(cents: number): string {
-  if (cents <= 0) return "R$ 0.000,00";
+  if (cents <= 0) return "R$ 0,00";
   return (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
 const onlyDigits = (v: string) => v.replace(/\D/g, "");
@@ -179,6 +179,26 @@ function maskCard(v: string) {
 function maskCep(v: string) {
   const d = onlyDigits(v).slice(0, 8);
   return d.length > 5 ? `${d.slice(0, 5)}-${d.slice(5)}` : d;
+}
+function maskPhone(v: string) {
+  const d = onlyDigits(v).slice(0, 11);
+  if (d.length <= 10) return d.replace(/(\d{2})(\d)/, "($1) $2").replace(/(\d{4})(\d)/, "$1-$2");
+  return d.replace(/(\d{2})(\d)/, "($1) $2").replace(/(\d{5})(\d)/, "$1-$2");
+}
+function isValidEmail(v: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
+}
+/** CPF com checksum: rejeita 11 dígitos iguais e valida os 2 verificadores. */
+function isValidCpf(v: string): boolean {
+  const d = onlyDigits(v);
+  if (d.length !== 11 || /^(\d)\1{10}$/.test(d)) return false;
+  const check = (len: number) => {
+    let sum = 0;
+    for (let i = 0; i < len; i++) sum += Number(d[i]) * (len + 1 - i);
+    const r = (sum * 10) % 11;
+    return (r === 10 ? 0 : r) === Number(d[len]);
+  };
+  return check(9) && check(10);
 }
 /** Validade do cartão MM/AA: digitou o mês (2 números), a barra entra sozinha. */
 function maskExpiry(v: string, deleting: boolean) {
@@ -196,6 +216,17 @@ function LaunchCountdown() {
     const t = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(t);
   }, []);
+  if (now >= LAUNCH_AT) {
+    return (
+      <div className="mt-6 w-fit rounded-2xl border border-emerald-400/30 bg-emerald-400/10 p-4" aria-label="Lançamento aberto">
+        <p className="flex items-center gap-2 text-sm font-black uppercase tracking-[0.2em] text-emerald-300">
+          <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden />
+          Lançamento aberto — já disponível
+        </p>
+        <p className="mt-1 text-sm text-[var(--dim)]">A coleção já está à venda — escolha sua peça abaixo.</p>
+      </div>
+    );
+  }
   const diff = Math.max(0, LAUNCH_AT - now);
   const days = Math.floor(diff / 86_400_000);
   const hours = Math.floor((diff / 3_600_000) % 24);
@@ -274,6 +305,13 @@ export function App() {
   });
   const [view, setView] = useState<View>(() => (orderCode ? "confirmacao" : "loja"));
   const [category, setCategory] = useState<(typeof CATEGORIES)[number]>("Tudo");
+  // Link #produto-<slug>: abre a categoria da peça e rola até ela.
+  const [deepLinkSlug] = useState<string | null>(() => {
+    try {
+      const m = window.location.hash.match(/^#produto-(.+)$/);
+      return m ? decodeURIComponent(m[1]) : null;
+    } catch { return null; }
+  });
   const [cart, setCart] = useState<CartItem[]>(() => {
     try { return JSON.parse(localStorage.getItem("imports-cart") ?? "[]") as CartItem[]; } catch { return []; }
   });
@@ -308,6 +346,48 @@ export function App() {
 
   const products = useMemo(() => store.data?.products ?? [], [store.data]);
   const byId = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+
+  // Link #produto-<slug>: quando o catálogo carrega, muda para a
+  // categoria da peça e rola até o card dela (inclusive na aba Conjuntos).
+  useEffect(() => {
+    if (!deepLinkSlug || products.length === 0) return;
+    const target = products.find((pp) => pp.slug === deepLinkSlug);
+    if (!target) return;
+    const cat = (CATEGORIES as readonly string[]).includes(target.category)
+      ? (target.category as (typeof CATEGORIES)[number])
+      : "Tudo";
+    setCategory(cat);
+    const t = window.setTimeout(() => {
+      document.getElementById(`produto-${target.slug}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 300);
+    return () => window.clearTimeout(t);
+  }, [deepLinkSlug, products]);
+
+  // Valida a sacola salva no navegador quando o catálogo carrega:
+  // descarta linhas com formato inválido, de produtos que não existem
+  // mais na loja, e trava a quantidade no estoque atual da peça.
+  useEffect(() => {
+    if (products.length === 0) return;
+    setCart((prev) => {
+      const clean = (Array.isArray(prev) ? prev : []).filter(
+        (i): i is CartItem =>
+          !!i && typeof i === "object" && typeof (i as CartItem).productId === "number" &&
+          typeof (i as CartItem).qty === "number" &&
+          ((i as CartItem).size === "Único" || (SIZES as readonly string[]).includes((i as CartItem).size)),
+      );
+      const next: CartItem[] = [];
+      for (const item of clean) {
+        const prod = byId.get(item.productId);
+        if (!prod) continue;
+        const clamped = Math.min(Math.max(1, Math.floor(item.qty)), prod.stock);
+        if (clamped <= 0) continue;
+        const found = next.find((n) => n.productId === item.productId && n.size === item.size);
+        if (found) found.qty = Math.min(found.qty + clamped, prod.stock);
+        else next.push({ ...item, qty: clamped });
+      }
+      return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
+    });
+  }, [products, byId]);
   // Estoque é por PEÇA, não por tamanho: o limite da sacola é o total
   // daquele produto em todos os tamanhos juntos.
   const qtyInCart = (productId: number) => cart.reduce((s, i) => (i.productId === productId ? s + i.qty : s), 0);
@@ -438,7 +518,7 @@ export function App() {
             <section className="animate-fade-up py-10 sm:py-14">
               <p className="inline-flex items-center gap-2 rounded-full border border-sky-400/30 bg-sky-400/10 px-3 py-1.5 text-xs font-black uppercase tracking-[0.25em] text-sky-300">
                 <span className="h-2 w-2 animate-pulse-soft rounded-full bg-sky-400" aria-hidden />
-                Nova coleção · Syna World · Lançamento em breve
+                {Date.now() < LAUNCH_AT ? "Nova coleção · Syna World · Lançamento em breve" : "Nova coleção · Syna World · Lançamento aberto"}
               </p>
               <h1 className="font-display mt-4 max-w-3xl text-5xl italic leading-[0.98] text-white sm:text-7xl">
                 STREETWEAR<br />
@@ -466,11 +546,9 @@ export function App() {
               <p className="mt-4 flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--dim)]">
                 <Truck size={16} className="shrink-0 text-sky-400" />
                 <span>{settings.shippingNote || DEFAULT_SHIPPING_NOTE}</span>
-                {settings.freeShippingAboveCents !== null && (
-                  <span className="rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-black uppercase tracking-wide text-emerald-300">
-                    Frete grátis acima de {formatPrice(settings.freeShippingAboveCents)}
-                  </span>
-                )}
+                {/* Sem selo de frete grátis: não existe cálculo de frete
+                    ainda — o valor é combinado após o pedido. O campo
+                    continua no painel, marcado como ainda não ativo. */}
               </p>
             </section>
 
@@ -539,6 +617,7 @@ export function App() {
               <ConjuntosVariants
                 products={products} onAdd={addToCart} cart={cart}
                 favorites={favorites} onToggleFavorite={toggleFavorite} onView={recordRecent}
+                search={search} showFavoritesOnly={showFavoritesOnly} deepLinkSlug={deepLinkSlug}
               />
             ) : (
               <>
@@ -546,7 +625,9 @@ export function App() {
                   <p className="py-10 text-[var(--dim)]">
                     {showFavoritesOnly
                       ? "Você ainda não favoritou nenhuma peça — toque no coração de um produto para guardar aqui."
-                      : "Nenhum produto encontrado com essa busca. Tente outro nome."}
+                      : search.trim()
+                        ? "Nenhum produto encontrado com essa busca. Tente outro nome."
+                        : "Nenhuma peça nesta categoria por enquanto."}
                   </p>
                 )}
                 <section className="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4" aria-label="Produtos">
@@ -628,9 +709,12 @@ export function App() {
           <Checkout
             lines={cartLines} totalCents={cartTotal} settings={settings}
             onBack={() => setView("loja")}
-            onDone={(code) => {
+            onDone={(code, email) => {
               setOrderCode(code);
-              try { localStorage.setItem("imports-active-order", JSON.stringify({ code, savedAt: Date.now() })); } catch { /* segue sem persistir */ }
+              try {
+                localStorage.setItem("imports-active-order", JSON.stringify({ code, savedAt: Date.now() }));
+                if (email) localStorage.setItem(`imports-order-email-${code}`, email);
+              } catch { /* segue sem persistir */ }
               setCart([]); setView("confirmacao");
               void queryClient.invalidateQueries({ queryKey: ["store"] });
             }}
@@ -658,7 +742,7 @@ export function App() {
               <button type="button" onClick={() => setCartOpen(false)} aria-label="Fechar sacola" className="rounded-full border border-white/20 p-2 text-white"><X size={18} /></button>
             </div>
             {cartLines.length === 0 ? (
-              <p className="py-10 text-[var(--dim)]">Sua sacola está vazia. As peças estão esgotadas por enquanto — volte em breve.</p>
+              <p className="py-10 text-[var(--dim)]">Sua sacola está vazia.</p>
             ) : (
               <>
                 {cartNotice && (
@@ -772,27 +856,16 @@ function SizeSelector({ size, onPick, showError, label }: {
 }
 
 /** "Avise-me quando voltar": peça esgotada. E-mail obrigatório,
-    WhatsApp opcional. Grava no backend (tabela restock_alerts); se a
-    rota ainda não estiver no ar, salva neste aparelho (localStorage)
-    e mostra a mesma confirmação. */
-const RESTOCK_FALLBACK_KEY = "imports-restock-alerts";
+    WhatsApp opcional. Grava no backend (tabela restock_alerts, dedupe
+    por e-mail). Se o registro falhar, mostra erro — nunca sucesso
+    falso salvo só neste aparelho. */
 function RestockAlertForm({ productSlug, productName }: { productSlug: string; productName: string }) {
   const [open, setOpen] = useState(false);
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [done, setDone] = useState(false);
-  const [savedLocally, setSavedLocally] = useState(false);
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
-
-  const saveLocally = () => {
-    try {
-      const raw = JSON.parse(localStorage.getItem(RESTOCK_FALLBACK_KEY) ?? "[]") as unknown;
-      const list = Array.isArray(raw) ? raw : [];
-      list.push({ productSlug, email: email.trim().toLowerCase(), phone: phone.trim(), createdAt: Date.now() });
-      localStorage.setItem(RESTOCK_FALLBACK_KEY, JSON.stringify(list));
-    } catch { /* segue sem persistir */ }
-  };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -805,21 +878,19 @@ function RestockAlertForm({ productSlug, productName }: { productSlug: string; p
     setSending(true);
     try {
       await api.notifyRestock({ productSlug, email: mail, phone: phone.trim() || undefined });
-      setSavedLocally(false);
+      setDone(true);
     } catch {
-      // Backend ainda sem a rota (deploy pendente): guarda neste aparelho.
-      saveLocally();
-      setSavedLocally(true);
+      // Nunca mostra sucesso quando só salvou local: sem registro no
+      // servidor, ninguém seria avisado. Mostra erro e deixa tentar de novo.
+      setError("Não conseguimos registrar, tente de novo.");
     }
     setSending(false);
-    setDone(true);
   };
 
   if (done) {
     return (
       <p role="status" className="mt-3 rounded-xl bg-emerald-500/15 p-3 text-sm font-bold text-emerald-300">
         Você será avisado!
-        {savedLocally && " (Pedido salvo neste aparelho — será enviado ao servidor quando a rota estiver no ar.)"}
       </p>
     );
   }
@@ -867,9 +938,9 @@ function RestockAlertForm({ productSlug, productName }: { productSlug: string; p
     andando com o conjunto azul claro e o modelo andando com o
     conjunto preto. Mudo, em loop, com botão de pausar/retomar. */
 const PROMO_VIDEOS = [
-  { src: promo1Video, label: "As peças penduradas", caption: "Os conjuntos novos pendurados" },
-  { src: promo2Video, label: "Vestindo o conjunto azul", caption: "Conjunto azul claro Syna World no corpo" },
-  { src: promo3Video, label: "Vestindo o conjunto preto", caption: "Conjunto preto Syna World no corpo" },
+  { src: promo1Video, poster: conjuntoRosaFlat, label: "As peças penduradas", caption: "Os conjuntos novos pendurados" },
+  { src: promo2Video, poster: conjuntoAzulFlat, label: "Vestindo o conjunto azul", caption: "Conjunto azul claro Syna World no corpo" },
+  { src: promo3Video, poster: conjuntoPretoFlat, label: "Vestindo o conjunto preto", caption: "Conjunto preto Syna World no corpo" },
 ];
 function PromoVideoSection() {
   const refs = useRef<(HTMLVideoElement | null)[]>([]);
@@ -877,10 +948,30 @@ function PromoVideoSection() {
   const toggle = (i: number) => {
     const v = refs.current[i];
     if (!v) return;
+    // O estado do botão vem dos eventos onPlay/onPause do vídeo, não
+    // da leitura síncrona de v.paused (que ainda não mudou na hora).
     if (v.paused) void v.play();
     else v.pause();
-    setPaused((prev) => prev.map((p, j) => (j === i ? v.paused : p)));
   };
+  const onPlayState = (i: number, isPaused: boolean) =>
+    setPaused((prev) => prev.map((p, j) => (j === i ? isPaused : p)));
+  // Pausa os vídeos fora da tela: sem isso, os 3 clips tocam (sem som)
+  // o tempo todo, mesmo com a seção fora da vista.
+  useEffect(() => {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) {
+            const v = entry.target as HTMLVideoElement;
+            if (!v.paused) v.pause();
+          }
+        }
+      },
+      { threshold: 0.25 },
+    );
+    for (const v of refs.current) if (v) observer.observe(v);
+    return () => observer.disconnect();
+  }, []);
   return (
     <section className="mt-10" aria-label="Assista — vídeo promocional">
       <p className="text-xs font-black uppercase tracking-[0.25em] text-sky-400">Assista</p>
@@ -894,6 +985,9 @@ function PromoVideoSection() {
             <video
               ref={(el) => { refs.current[i] = el; }}
               src={v.src} muted loop autoPlay playsInline preload="metadata"
+              poster={PROMO_VIDEOS[i].poster}
+              onPlay={() => onPlayState(i, false)}
+              onPause={() => onPlayState(i, true)}
               aria-label={v.label}
               className="aspect-[9/16] w-full object-cover"
             />
@@ -928,6 +1022,7 @@ function ReviewsSection() {
     <section className="mt-12" aria-label="O que dizem os clientes">
       <p className="text-xs font-black uppercase tracking-[0.25em] text-sky-400">Avaliações</p>
       <h2 className="font-display mt-1 text-2xl italic text-white sm:text-3xl">O QUE DIZEM OS CLIENTES</h2>
+      <p className="mt-1 text-xs font-bold uppercase tracking-[0.2em] text-[var(--dim)]">Avaliações de demonstração</p>
       <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {DEMO_REVIEWS.map((r) => (
           <figure key={r.name} className="rounded-3xl border border-white/10 bg-[#0d1220]/90 p-4">
@@ -953,7 +1048,12 @@ function TrackOrder() {
   const [loading, setLoading] = useState(false);
   const track = useMutation({
     mutationFn: (c: string) => api.getOrderStatus(c),
-    onError: () => { setResult(null); setError("Pedido não encontrado."); setLoading(false); },
+    onError: (e) => {
+      setResult(null);
+      setLoading(false);
+      const msg = e instanceof Error ? e.message : "";
+      setError(/não encontrado|404/i.test(msg) ? "Pedido não encontrado." : "Não foi possível consultar, tente de novo.");
+    },
     onSuccess: (data) => {
       setLoading(false);
       if (!data.order) { setResult(null); setError("Pedido não encontrado."); return; }
@@ -1035,7 +1135,7 @@ function HelpSections({ instagramHandle }: { instagramHandle: string }) {
         <summary className={summaryCls}>Dúvidas frequentes (FAQ)</summary>
         <div className={textCls}>
           <p><strong className="text-white">Como escolho o tamanho?</strong> As peças vão de P a GG. Toque em “Guia de medidas” ao lado dos tamanhos para ver a tabela aproximada em cm.</p>
-          <p className="mt-2"><strong className="text-white">Como recebo meu pedido?</strong> Enviamos pelos Correios ou transportadora para o endereço do checkout. O frete é calculado no checkout por CEP e o prazo varia por região — é confirmado após o pedido.</p>
+          <p className="mt-2"><strong className="text-white">Como recebo meu pedido?</strong> Enviamos pelos Correios ou transportadora para o endereço do checkout. Entrega para todo o Brasil — o valor do frete é combinado após o pedido, sem cobrança no checkout. O prazo varia por região e é confirmado após o pedido.</p>
           <p className="mt-2"><strong className="text-white">Como pago?</strong> No checkout da própria loja: Pix, cartão de crédito em até 12x ou débito. O pagamento é processado pelo Mercado Pago, por trás, sem sair da loja.</p>
           <p className="mt-2"><strong className="text-white">Quanto tempo tenho para pagar no Pix?</strong> 5 minutos a partir do momento em que o QR Code aparece na tela. Acabou o tempo sem pagamento, o pedido é cancelado e a peça volta ao estoque.</p>
           <p className="mt-2"><strong className="text-white">Posso trocar?</strong> Sim, em até 7 dias por arrependimento (CDC), com a peça sem uso e com etiqueta. Troca por tamanho ou defeito também é possível — fale com a loja pelo Instagram {instagramHandle}.</p>
@@ -1045,8 +1145,9 @@ function HelpSections({ instagramHandle }: { instagramHandle: string }) {
       <details id="entrega" className={itemCls}>
         <summary className={summaryCls}>Entrega</summary>
         <p className={textCls}>
-          Enviamos pelos Correios ou transportadora para todo o Brasil. O frete é calculado no checkout por CEP —
-          não há valor fixo: o prazo varia por região e é confirmado após o pedido. Assim que o pedido sai, você
+          Enviamos pelos Correios ou transportadora para todo o Brasil. Entrega para todo o Brasil — o valor do
+          frete é combinado após o pedido, sem cobrança no checkout. O prazo varia por região e é confirmado após
+          o pedido. Assim que o pedido sai, você
           acompanha o status pelo código do pedido aqui na loja.
         </p>
       </details>
@@ -1098,22 +1199,38 @@ function HelpSections({ instagramHandle }: { instagramHandle: string }) {
  * as 5 cores têm produto real no backend; "em breve" só aparece se
  * o produto ainda não existir no banco (ex.: antes do deploy).
  */
-function ConjuntosVariants({ products, onAdd, cart, favorites, onToggleFavorite, onView }: {
+function ConjuntosVariants({ products, onAdd, cart, favorites, onToggleFavorite, onView, search, showFavoritesOnly, deepLinkSlug }: {
   products: Product[];
   onAdd: (id: number, size: Size) => boolean;
   cart: CartItem[];
   favorites: number[];
   onToggleFavorite: (productId: number) => void;
   onView: (slug: string) => void;
+  search: string;
+  showFavoritesOnly: boolean;
+  deepLinkSlug?: string | null;
 }) {
-  const [variantId, setVariantId] = useState(CONJUNTO_VARIANTS[0].id);
+  // Busca e Favoritos valem aqui também: a lista de cores é filtrada
+  // pelo nome do produto e, com "Favoritos" ligado, só cores favoritadas.
+  const query = search.trim().toLowerCase();
+  const visibleVariants = CONJUNTO_VARIANTS.filter((v) => {
+    const p = v.productSlug ? products.find((pp) => pp.slug === v.productSlug) : undefined;
+    if (showFavoritesOnly && (!p || !favorites.includes(p.id))) return false;
+    if (query && !(p?.name.toLowerCase().includes(query) ?? v.label.toLowerCase().includes(query))) return false;
+    return true;
+  });
+  const initialVariant =
+    CONJUNTO_VARIANTS.find((v) => v.productSlug === deepLinkSlug) ??
+    visibleVariants[0] ??
+    CONJUNTO_VARIANTS[0];
+  const [variantId, setVariantId] = useState(initialVariant.id);
   const [slide, setSlide] = useState(0);
   const [size, setSize] = useState<Size | null>(null);
   const [sizeError, setSizeError] = useState(false);
   const [shareFeedback, setShareFeedback] = useState("");
   const [addFeedback, setAddFeedback] = useState("");
   const trackRef = useRef<HTMLDivElement>(null);
-  const variant = CONJUNTO_VARIANTS.find((v) => v.id === variantId) ?? CONJUNTO_VARIANTS[0];
+  const variant = visibleVariants.find((v) => v.id === variantId) ?? visibleVariants[0] ?? CONJUNTO_VARIANTS[0];
   const product = variant.productSlug ? products.find((p) => p.slug === variant.productSlug) : undefined;
   const soldOut = !product || product.stock <= 0;
   // Quantidade deste conjunto já na sacola (todos os tamanhos): o
@@ -1148,15 +1265,19 @@ function ConjuntosVariants({ products, onAdd, cart, favorites, onToggleFavorite,
   const isFavorite = product ? favorites.includes(product.id) : false;
 
   // "Monte seu look": uma peça de cima (casaco/blusa — as blusas foram
-  // movidas para Casacos, migração 0009) + uma calça (ou casaco, se não
-  // houver calça) do catálogo ao vivo, de preferência com estoque.
+  // movidas para Casacos, migração 0009) + uma calça do catálogo ao vivo,
+  // de preferência com estoque. Sem calça, só a peça de cima aparece.
   // O look usa o mesmo tamanho do conjunto; peça esgotada fica de fora.
   const lookBlusa = products.find((p) => p.category === "Casacos" && p.stock > 0)
     ?? products.find((p) => p.category === "Casacos");
+  // A parte de baixo é SEMPRE uma calça — nunca um casaco como
+  // substituto. Sem calça em estoque, a linha some (sem inventar peça).
   const lookBottom = products.find((p) => p.category === "Calças" && p.stock > 0)
-    ?? products.find((p) => p.category === "Casacos" && p.stock > 0)
-    ?? products.find((p) => p.category === "Calças" || p.category === "Casacos");
-  const lookPieces = [lookBlusa, lookBottom].filter((p): p is Product => Boolean(p));
+    ?? products.find((p) => p.category === "Calças");
+  // Dedupe por id: a mesma peça não aparece duas vezes no look.
+  const lookPieces = [lookBlusa, lookBottom]
+    .filter((p): p is Product => Boolean(p))
+    .filter((p, i, arr) => arr.findIndex((x) => x.id === p.id) === i);
   const addLook = () => {
     if (!product || soldOut) return;
     if (!size) { setSizeError(true); return; }
@@ -1170,11 +1291,20 @@ function ConjuntosVariants({ products, onAdd, cart, favorites, onToggleFavorite,
     }
   };
 
+  if (visibleVariants.length === 0) {
+    return (
+      <p className="py-10 text-[var(--dim)]">
+        {showFavoritesOnly
+          ? "Você ainda não favoritou nenhum conjunto — toque no coração de um conjunto para guardar aqui."
+          : "Nenhum conjunto encontrado com essa busca. Tente outro nome."}
+      </p>
+    );
+  }
   return (
-    <section className="mt-6" aria-label="Conjuntos por cor">
+    <section id={product ? `produto-${product.slug}` : "produto-conjuntos"} className="mt-6 scroll-mt-24" aria-label="Conjuntos por cor">
       <p className="text-xs font-black uppercase tracking-[0.25em] text-sky-400">Escolha a cor</p>
       <div className="mt-3 flex flex-wrap gap-3" role="tablist" aria-label="Cores dos conjuntos">
-        {CONJUNTO_VARIANTS.map((v) => (
+        {visibleVariants.map((v) => (
           <button
             key={v.id} type="button" role="tab" aria-selected={variant.id === v.id}
             onClick={() => pickColor(v.id)}
@@ -1254,7 +1384,7 @@ function ConjuntosVariants({ products, onAdd, cart, favorites, onToggleFavorite,
           {product ? (
             <>
               <p className="mt-3 text-xl font-black text-white">{formatPrice(product.priceCents)}</p>
-              <p className="mt-1 text-xs font-semibold text-sky-300">Preço único dos conjuntos: ao alterar o preço de um conjunto no painel, todos os conjuntos passam a custar o mesmo valor.</p>
+              <p className="mt-1 text-xs font-semibold text-sky-300">Preço único dos conjuntos: ao alterar o preço de um conjunto no painel, os outros conjuntos passam a custar o mesmo valor — exceto o conjunto azul/preto de teste (R$ 1,00).</p>
               <p className="text-sm text-[var(--dim)]">{product.name}{product.stock <= 0 ? " · Esgotado" : product.stock === 1 ? " · Só 1 em estoque" : ` · ${product.stock} em estoque`}{inCartQty > 0 ? ` · ${inCartQty} na sacola` : ""}</p>
               <div className="mt-3 flex gap-2">
                 <button
@@ -1654,7 +1784,7 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
   totalCents: number;
   settings: StoreSettings;
   onBack: () => void;
-  onDone: (code: string) => void;
+  onDone: (code: string, email?: string) => void;
 }) {
   const [method, setMethod] = useState<PayMethod>("pix");
   const [form, setForm] = useState({
@@ -1829,13 +1959,13 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
   const createOrder = useMutation({
     mutationFn: (args: Parameters<typeof api.createOrder>[0]) => api.createOrder(args),
     onError: (e) => { console.error("createOrder falhou:", e); setError(friendlyCheckoutError(e)); setSubmitting(false); },
-    onSuccess: (data) => onDone(data.code),
+    onSuccess: (data) => onDone(data.code, form.email),
   });
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     setError("");
-    if (lines.length === 0) { setError("Sua sacola está vazia — as peças estão esgotadas por enquanto."); return; }
+    if (lines.length === 0) { setError("Sua sacola está vazia."); return; }
     // Última checagem no cliente antes de criar o pedido: o estoque
     // pode ter mudado desde que a peça entrou na sacola (a sacola
     // salva no navegador é antiga). O servidor revalida de qualquer
@@ -1853,7 +1983,11 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
         return;
       }
     }
-    if (onlyDigits(form.cpf).length !== 11) { setError("Confira o CPF: são 11 números."); return; }
+    if (!isValidEmail(form.email)) { setError("Confira o e-mail: parece incompleto."); return; }
+    const phoneDigits = onlyDigits(form.phone);
+    if (phoneDigits.length < 10 || phoneDigits.length > 11) { setError("Confira o telefone/WhatsApp: são 10 ou 11 números (DDD + número)."); return; }
+    if (onlyDigits(form.cep).length !== 8) { setError("Confira o CEP: são 8 números."); return; }
+    if (!isValidCpf(form.cpf)) { setError("Confira o CPF: número inválido."); return; }
     setSubmitting(true);
     try {
       let payment: { method: PayMethod; cardToken?: string; paymentMethodId?: string; issuerId?: string; installments: number } =
@@ -1967,7 +2101,7 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
                 </p>
               </div>
               <div>
-                <Field label="WhatsApp / telefone"><input aria-label="WhatsApp ou telefone" required autoComplete="tel" inputMode="tel" className={inputCls} value={form.phone} onChange={set("phone")} placeholder="(21) 99999-9999" /></Field>
+                <Field label="WhatsApp / telefone"><input aria-label="WhatsApp ou telefone" required autoComplete="tel" inputMode="tel" className={inputCls} value={form.phone} onChange={(e) => setForm((f) => ({ ...f, phone: maskPhone(e.target.value) }))} placeholder="(21) 99999-9999" /></Field>
                 <p className="mt-1.5 flex items-center gap-1.5 text-xs font-semibold text-[var(--dim)]">
                   <MessageCircle size={13} className="text-emerald-400" /> Usamos esse número só para contato sobre a entrega, se precisar.
                 </p>
@@ -2021,8 +2155,8 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
                     }} />
                 </Field>
                 <Field label="Estado">
-                  <input aria-label="Estado" className={inputCls} value={stateName}
-                    onChange={(e) => setStateName(e.target.value)} placeholder="Rio de Janeiro" />
+                  <input aria-label="Estado" readOnly className={`${inputCls} opacity-70`} value={stateName}
+                    placeholder="Preenchido pela UF" title="O estado vem da UF digitada" />
                 </Field>
               </div>
             </div>
@@ -2103,7 +2237,7 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
                   <select aria-label="Parcelas" className={`${inputCls} [&>option]:bg-[#0d1220]`} value={form.installments} onChange={set("installments")}>
                     {Array.from({ length: 12 }).map((_, i) => (
                       <option key={i + 1} value={i + 1}>
-                        {i + 1}x de {totalCents > 0 ? formatPrice(Math.round(totalCents / (i + 1))) : "R$ 0.000,00"}
+                        {i + 1}x de {totalCents > 0 ? formatPrice(Math.round(totalCents / (i + 1))) : "R$ 0,00"}
                       </option>
                     ))}
                   </select>
@@ -2130,8 +2264,7 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
           <h3 className="font-display text-base italic text-white">RESUMO DO PEDIDO</h3>
           {lines.length === 0 ? (
             <p className="mt-3 text-sm text-[var(--dim)]">
-              Sua sacola está vazia. Todas as peças estão <span className="font-bold text-red-400">esgotadas</span> por
-              enquanto, com preço R$ 0.000,00 — assim que voltarem ao estoque, o checkout libera a compra aqui mesmo.
+              Sua sacola está vazia.
             </p>
           ) : (
             <ul className="mt-3 space-y-3">
@@ -2151,9 +2284,7 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
             <Truck size={14} className="mt-0.5 shrink-0 text-sky-400" />
             <span>
               {settings.shippingNote || DEFAULT_SHIPPING_NOTE}
-              {settings.freeShippingAboveCents !== null && (
-                <> · Frete grátis em pedidos acima de {formatPrice(settings.freeShippingAboveCents)}</>
-              )}
+              {/* Sem "frete grátis acima de": frete ainda não existe. */}
             </span>
           </p>
           {error && <p role="alert" className="mt-3 whitespace-pre-wrap break-words rounded-xl bg-red-600/15 p-3 text-sm font-semibold text-red-300">{error}</p>}
@@ -2200,6 +2331,11 @@ const PAYMENT_WINDOW_MS = 5 * 60 * 1000;
 
 function Confirmation({ code, onBack }: { code: string; onBack: () => void }) {
   const queryClient = useQueryClient();
+  // E-mail usado no pedido (guardado no checkout): é a prova que o
+  // servidor exige para cancelar/expirar sem o token do dono.
+  const orderEmail = useMemo(() => {
+    try { return localStorage.getItem(`imports-order-email-${code}`); } catch { return null; }
+  }, [code]);
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   // QR Code e copia e cola travados assim que aparecem pela primeira vez:
@@ -2228,6 +2364,9 @@ function Confirmation({ code, onBack }: { code: string; onBack: () => void }) {
     },
   });
   const order = query.data?.order;
+  // Erro ao consultar (rede ou pedido inexistente): mostra o erro com
+  // botão de tentar de novo, o código e o caminho para acompanhar.
+  const orderError = query.isError || (!query.isPending && !!query.data && !query.data.order);
   const status = order?.paymentStatus ?? "processando";
   const isPix = order?.paymentMethod === "pix" || pixLatch !== null;
   // QR Code e copia e cola prontos para aparecer na tela (dado atual do
@@ -2274,7 +2413,9 @@ function Confirmation({ code, onBack }: { code: string; onBack: () => void }) {
       ? PAYMENT_WINDOW_MS
       : Math.max(0, expiresAtMs - now);
   const locallyExpired = waiting && isPix && pixShownAt !== null && remainingMs <= 0;
-  const expired = locallyExpired || order?.status === "cancelado_expirado" || (status === "cancelled" && (order?.paymentDetail ?? "").includes("5 minutos"));
+  // "Tempo esgotado" só vem do servidor (status cancelado_expirado):
+  // a contagem local expirar não prova que o pedido expirou no servidor.
+  const expired = order?.status === "cancelado_expirado";
 
   // Relógio da contagem regressiva (5 minutos para Pix, crédito e débito).
   useEffect(() => {
@@ -2291,7 +2432,7 @@ function Confirmation({ code, onBack }: { code: string; onBack: () => void }) {
   // (O agente também monitora o Mercado Pago e faz o mesmo; esta chamada
   // garante o fechamento mesmo se o monitoramento atrasar.)
   const expire = useMutation({
-    mutationFn: () => api.expireOrder(code),
+    mutationFn: () => api.expireOrder(code, orderEmail ?? undefined),
     onSuccess: () => {
       void query.refetch();
       void queryClient.invalidateQueries({ queryKey: ["store"] });
@@ -2325,7 +2466,7 @@ function Confirmation({ code, onBack }: { code: string; onBack: () => void }) {
   const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [cancelError, setCancelError] = useState("");
   const cancelOrder = useMutation({
-    mutationFn: () => api.cancelOrder(code),
+    mutationFn: () => api.cancelOrder(code, orderEmail ?? undefined),
     onError: (e) => {
       console.error("cancelOrder falhou:", e);
       setCancelError("Não foi possível cancelar agora. Tente de novo em instantes.");
@@ -2371,6 +2512,33 @@ function Confirmation({ code, onBack }: { code: string; onBack: () => void }) {
       {cancelError && <p role="alert" className="mt-2 text-sm font-semibold text-red-300">{cancelError}</p>}
     </div>
   );
+
+  if (orderError) {
+    return (
+      <section className="mx-auto max-w-xl py-10 text-center">
+        <X size={56} className="mx-auto text-red-400" />
+        <h2 className="font-display mt-4 text-3xl italic text-white">NÃO FOI POSSÍVEL ABRIR O PEDIDO</h2>
+        <p className="mt-2 text-[var(--dim)]">
+          Pedido <strong className="text-white">{code}</strong> — não conseguimos consultar o status agora.
+          Pode ser a conexão, ou o pedido ainda está sendo criado.
+        </p>
+        <div className="mx-auto mt-6 flex max-w-sm flex-col gap-2">
+          <button
+            type="button" onClick={() => void query.refetch()}
+            className="w-full rounded-2xl bg-[var(--accent)] py-3.5 font-black uppercase tracking-wide text-white"
+          >
+            Tentar de novo
+          </button>
+          <button type="button" onClick={onBack} className="w-full rounded-2xl border border-white/20 py-3.5 font-bold text-white">
+            Voltar para a loja e acompanhar o pedido
+          </button>
+        </div>
+        <p className="mt-4 text-sm text-[var(--dim)]">
+          Na loja, use a seção "Acompanhar pedido" com o código {code}.
+        </p>
+      </section>
+    );
+  }
 
   return (
     <section className="mx-auto max-w-xl py-10 text-center">
@@ -2482,11 +2650,17 @@ function Confirmation({ code, onBack }: { code: string; onBack: () => void }) {
                   <p className="mx-auto mt-3 max-w-sm text-sm text-[var(--dim)]">
                     O pagamento tem 5 minutos para ser aprovado. Aprovado, a confirmação aparece aqui e vai para o seu e-mail; sem aprovação, o pedido é cancelado e o produto volta ao estoque.
                   </p>
+                  <div className="mx-auto max-w-sm">{cancelButton}</div>
                 </div>
               )}
             </>
           )}
         </>
+      )}
+      {order && order.items.length === 0 && (
+        <p className="mt-8 rounded-3xl border border-white/10 bg-[#0d1220]/90 p-5 text-sm text-[var(--dim)]">
+          As peças deste pedido não aparecem aqui — acompanhe pelo código {code} na seção "Acompanhar pedido" da loja.
+        </p>
       )}
       {order && order.items.length > 0 && (
         <ul className="mt-8 space-y-1 rounded-3xl border border-white/10 bg-[#0d1220]/90 p-5 text-left text-sm">
@@ -2524,8 +2698,8 @@ function StoreSettingsPanel() {
       setInstagram(query.data.instagramHandle || DEFAULT_INSTAGRAM_HANDLE);
       setShippingNote(query.data.shippingNote || DEFAULT_SHIPPING_NOTE);
       setFreeAbove(
-        query.data.freeShippingAboveCents !== null
-          ? (query.data.freeShippingAboveCents / 100).toFixed(2).replace(".", ",")
+        query.data.freeShippingThresholdCents !== null
+          ? (query.data.freeShippingThresholdCents / 100).toFixed(2).replace(".", ",")
           : "",
       );
       setLoaded(true);
@@ -2537,7 +2711,7 @@ function StoreSettingsPanel() {
       api.updateSettings({
         instagramHandle: instagram.trim() || DEFAULT_INSTAGRAM_HANDLE,
         shippingNote: shippingNote.trim() || DEFAULT_SHIPPING_NOTE,
-        freeShippingAboveCents: freeAbove.trim()
+        freeShippingThresholdCents: freeAbove.trim()
           ? Math.round(Number(freeAbove.replace(/\./g, "").replace(",", ".")) * 100)
           : null,
       }),
@@ -2549,6 +2723,8 @@ function StoreSettingsPanel() {
     onSuccess: () => {
       setSaveError("");
       setSavedMsg("Configurações salvas! A vitrine já mostra o novo aviso de frete e Instagram.");
+      // Limpa os rascunhos e recarrega dos dados salvos no servidor.
+      setLoaded(false);
       void queryClient.invalidateQueries({ queryKey: ["settings"] });
     },
   });
@@ -2556,6 +2732,7 @@ function StoreSettingsPanel() {
   return (
     <section className="mt-6 rounded-3xl border border-white/10 bg-[#0d1220]/90 p-4" aria-label="Configurações da loja">
       <h3 className="font-display text-xl italic text-white">CONFIGURAÇÕES DA LOJA</h3>
+      <p className="mt-1 text-xs text-[var(--dim)]">O campo de frete grátis está guardado, mas ainda não vale na vitrine: não existe cálculo de frete — o valor é combinado após o pedido.</p>
       {query.isError && (
         <p role="alert" className="mt-3 rounded-xl bg-amber-500/15 p-3 text-sm font-semibold text-amber-300">
           Configurações ainda não disponíveis no servidor – serão ativadas no próximo deploy.
@@ -2577,15 +2754,15 @@ function StoreSettingsPanel() {
             <label className="text-sm font-bold text-white">
               Aviso de frete
               <input
-                aria-label="Aviso de frete" placeholder="Frete calculado no checkout por CEP"
+                aria-label="Aviso de frete" placeholder="Entrega para todo o Brasil — o valor do frete é combinado após o pedido, sem cobrança no checkout."
                 className={`${inputCls} mt-1 w-full`} value={shippingNote}
                 onChange={(e) => setShippingNote(e.target.value)}
               />
             </label>
             <label className="text-sm font-bold text-white">
-              Frete grátis acima de (R$)
+              Frete grátis acima de (R$) — ainda não ativo
               <input
-                aria-label="Frete grátis acima de, em reais" inputMode="decimal" placeholder="vazio = sem frete grátis"
+                aria-label="Frete grátis acima de, em reais — ainda não ativo" inputMode="decimal" placeholder="vazio = sem frete grátis"
                 className={`${inputCls} mt-1 w-full`} value={freeAbove}
                 onChange={(e) => setFreeAbove(e.target.value)}
               />
@@ -2652,28 +2829,78 @@ function OwnerPanel({ products, onBack }: { products: Product[]; onBack: () => v
   const emailDiag = useQuery({ queryKey: ["email-diag"], queryFn: () => api.emailDiagnostics() });
   const [drafts, setDrafts] = useState<Record<number, { price: string; stock: string }>>({});
   const [notice, setNotice] = useState("");
-  const save = useMutation({
-    mutationFn: (args: { productId: number; priceCents: number; stock: number }) => api.updateProduct(args),
-    onError: (e) => setNotice(e instanceof Error ? e.message : "Não foi possível salvar."),
-    onSuccess: () => { setNotice("Salvo! A vitrine já atualizou."); void queryClient.invalidateQueries({ queryKey: ["store"] }); },
-  });
+  // Feedback por linha (salvando / salvo / erro de validação).
+  const [rowMsg, setRowMsg] = useState<Record<number, { ok: boolean; text: string }>>({});
+  const [savingId, setSavingId] = useState<number | null>(null);
+  // Códigos cujo reenvio de e-mail já deu certo (botão desliga depois).
+  const [resentCodes, setResentCodes] = useState<string[]>([]);
+  // O token só vale se o servidor aceitar: listOrders/emailDiagnostics
+  // com 403 ("Só o dono...") significa token inválido — o painel não
+  // deixa o dono editar às cegas achando que está logado.
+  const tokenInvalid =
+    (orders.error instanceof Error && orders.error.message.includes("dono")) ||
+    (emailDiag.error instanceof Error && emailDiag.error.message.includes("dono"));
+  const logout = () => {
+    try { localStorage.removeItem("imports-admin-token"); } catch { /* ok */ }
+    void queryClient.invalidateQueries({ queryKey: ["store"] });
+    onBack();
+  };
+  const saveProduct = async (p: Product) => {
+    const draft = drafts[p.id] ?? { price: p.priceCents ? (p.priceCents / 100).toFixed(2).replace(".", ",") : "", stock: String(p.stock) };
+    const priceNum = Number(draft.price.replace(/\./g, "").replace(",", "."));
+    if (!Number.isFinite(priceNum) || priceNum <= 0) {
+      setRowMsg((m) => ({ ...m, [p.id]: { ok: false, text: "Preço inválido: digite um valor maior que R$ 0,00." } }));
+      return;
+    }
+    const stockNum = Number(draft.stock);
+    if (!Number.isInteger(stockNum) || stockNum < 0) {
+      setRowMsg((m) => ({ ...m, [p.id]: { ok: false, text: "Estoque inválido: digite um número inteiro maior ou igual a 0." } }));
+      return;
+    }
+    setSavingId(p.id);
+    try {
+      await api.updateProduct({ productId: p.id, priceCents: Math.round(priceNum * 100), stock: stockNum });
+      setRowMsg((m) => ({ ...m, [p.id]: { ok: true, text: "Salvo! A vitrine já atualizou." } }));
+      // Limpa o rascunho da linha: o valor passa a ser o do servidor.
+      setDrafts((d) => { const n = { ...d }; delete n[p.id]; return n; });
+      void queryClient.invalidateQueries({ queryKey: ["store"] });
+    } catch (e) {
+      setRowMsg((m) => ({ ...m, [p.id]: { ok: false, text: e instanceof Error ? e.message : "Não foi possível salvar." } }));
+    } finally {
+      setSavingId(null);
+    }
+  };
   const resendEmail = useMutation({
     mutationFn: (code: string) => api.resendConfirmationEmail(code),
     onError: (e) => setNotice(e instanceof Error ? e.message : "Não foi possível reenviar o e-mail."),
-    onSuccess: (r) => { setNotice(r.sent ? "E-mails reenviados ao cliente e a você." : `Reenvio falhou: ${r.detail ?? "veja o detalhe do pedido."}`); void queryClient.invalidateQueries({ queryKey: ["orders"] }); },
+    onSuccess: (r, code) => {
+      setNotice(r.sent ? "E-mails reenviados ao cliente e a você." : `Reenvio falhou: ${r.detail ?? "veja o detalhe do pedido."}`);
+      if (r.sent) setResentCodes((prev) => (prev.includes(code) ? prev : [...prev, code]));
+      void queryClient.invalidateQueries({ queryKey: ["orders"] });
+    },
   });
   return (
     <section className="py-8">
-      <button type="button" onClick={onBack} className="flex items-center gap-2 text-sm font-bold text-[var(--dim)]">
-        <ArrowLeft size={16} /> Voltar para a loja
-      </button>
+      <div className="flex items-center justify-between gap-2">
+        <button type="button" onClick={onBack} className="flex items-center gap-2 text-sm font-bold text-[var(--dim)]">
+          <ArrowLeft size={16} /> Voltar para a loja
+        </button>
+        <button type="button" onClick={logout} className="rounded-full border border-white/20 px-3 py-2 text-sm font-semibold text-white">
+          Sair / trocar token
+        </button>
+      </div>
+      {tokenInvalid && (
+        <p role="alert" className="mt-4 rounded-xl bg-red-600/15 p-3 text-sm font-semibold text-red-300">
+          Token inválido — o servidor recusou o token guardado neste navegador. Toque em "Sair / trocar token" e digite o ADMIN_TOKEN de novo no botão "Sou o dono".
+        </p>
+      )}
       <h2 className="font-display mt-4 text-3xl italic text-white">PAINEL DA <span className="text-sky-400">LOJA</span></h2>
       <p className="mt-2 max-w-2xl text-sm text-[var(--dim)]">
-        Defina preço e estoque de cada peça. Enquanto o preço estiver R$ 0.000,00 ou o estoque zerado,
+        Defina preço e estoque de cada peça. Enquanto o preço estiver R$ 0,00 ou o estoque zerado,
         a peça fica com a etiqueta vermelha de <strong className="text-red-400">Esgotado</strong> e ninguém consegue comprar.
         O pagamento cai na sua conta do Mercado Pago pelo checkout próprio da 2K Imports.
         <strong className="text-sky-300"> Conjuntos têm preço único:</strong> ao salvar o preço de um conjunto,
-        todos os conjuntos passam a custar o mesmo valor — o estoque continua separado por peça.
+        os outros conjuntos passam a custar o mesmo valor — exceto o conjunto azul/preto de teste (R$ 1,00), que fica fora do sync. O estoque continua separado por peça.
       </p>
       {notice && <p role="status" className="mt-4 rounded-xl bg-sky-400/10 p-3 text-sm font-semibold text-sky-300">{notice}</p>}
       <StoreSettingsPanel />
@@ -2698,17 +2925,20 @@ function OwnerPanel({ products, onBack }: { products: Product[]; onBack: () => v
                 <input aria-label={`Estoque de ${p.name}`} inputMode="numeric" className={`${inputCls} mt-1 w-24`}
                   value={draft.stock} onChange={(e) => setDrafts((d) => ({ ...d, [p.id]: { ...draft, stock: e.target.value } }))} />
               </label>
-              <button
-                type="button" disabled={save.isPending}
-                onClick={() => save.mutate({
-                  productId: p.id,
-                  priceCents: Math.round(Number(draft.price.replace(/\./g, "").replace(",", ".")) * 100) || 0,
-                  stock: Math.max(0, Math.floor(Number(draft.stock)) || 0),
-                })}
-                className="rounded-xl bg-[var(--accent)] px-5 py-3 text-sm font-black uppercase text-white disabled:opacity-40"
-              >
-                Salvar
-              </button>
+              <div className="flex flex-col items-start gap-1">
+                <button
+                  type="button" disabled={savingId === p.id}
+                  onClick={() => void saveProduct(p)}
+                  className="rounded-xl bg-[var(--accent)] px-5 py-3 text-sm font-black uppercase text-white disabled:opacity-40"
+                >
+                  {savingId === p.id ? "Salvando…" : "Salvar"}
+                </button>
+                {rowMsg[p.id] && (
+                  <p role={rowMsg[p.id].ok ? "status" : "alert"} className={`text-xs font-bold ${rowMsg[p.id].ok ? "text-emerald-300" : "text-red-300"}`}>
+                    {rowMsg[p.id].text}
+                  </p>
+                )}
+              </div>
             </div>
           );
         })}
@@ -2721,7 +2951,9 @@ function OwnerPanel({ products, onBack }: { products: Product[]; onBack: () => v
       {emailDiag.data && (
         <p className="mt-3 rounded-xl bg-sky-400/10 p-3 text-sm text-sky-200">
           <strong>Diagnóstico do e-mail:</strong> chave do Resend {emailDiag.data.resendKeyConfigured ? "configurada" : "NÃO configurada no Render"} · e-mail do dono {emailDiag.data.ownerEmailConfigured ? "configurado" : "NÃO configurado no Render"} · remetente em uso: {emailDiag.data.from}.{" "}
-          Atenção: o remetente de teste onboarding@resend.dev só entrega para o próprio e-mail da conta Resend — para o cliente receber, é preciso verificar um domínio próprio no Resend e usar um endereço dele como remetente.
+          {emailDiag.data.from.includes("onboarding@resend.dev") && (
+            <>Atenção: o remetente de teste onboarding@resend.dev só entrega para o próprio e-mail da conta Resend — para o cliente receber, é preciso verificar um domínio próprio no Resend e usar um endereço dele como remetente.</>
+          )}
         </p>
       )}
       <div className="mt-4 space-y-3">
@@ -2759,7 +2991,7 @@ function OwnerPanel({ products, onBack }: { products: Product[]; onBack: () => v
                 {o.emailNotified
                   ? "E-mails de confirmação enviados ao cliente e a você."
                   : o.emailNoticeDetail ?? "E-mails de confirmação a caminho (cliente e você)."}
-                {!o.emailNotified && (
+                {!o.emailNotified && !resentCodes.includes(o.code) && (
                   <button
                     type="button"
                     onClick={() => resendEmail.mutate(o.code)}
@@ -2768,6 +3000,11 @@ function OwnerPanel({ products, onBack }: { products: Product[]; onBack: () => v
                   >
                     Reenviar e-mail
                   </button>
+                )}
+                {resentCodes.includes(o.code) && (
+                  <span className="ml-2 rounded-full border border-emerald-400/50 px-3 py-1 text-xs font-black uppercase text-emerald-300">
+                    E-mail reenviado
+                  </span>
                 )}
               </p>
             )}

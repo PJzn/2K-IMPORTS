@@ -71,8 +71,10 @@ export async function createPayment(input: MpPaymentInput): Promise<MpPayment> {
     },
   };
   if (isPix) {
-    // Pix: validade de 30 min no Mercado Pago (a loja dá 5 min ao cliente).
-    payload.date_of_expiration = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+    // Pix: validade de ~6 min no Mercado Pago — logo depois dos 5 min
+    // da contagem da loja, para o QR não morrer antes do prazo nem
+    // ficar válido muito depois do pedido expirar.
+    payload.date_of_expiration = new Date(Date.now() + 6 * 60 * 1000).toISOString();
   } else {
     if (input.token) payload.token = input.token;
     if (input.issuerId) payload.issuer_id = input.issuerId;

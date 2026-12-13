@@ -15,11 +15,25 @@ import { confirmationEmailHtml, resolveFrom, sendConfirmationEmail } from "./ema
 
 const PORT = Number(process.env.PORT || 3000);
 const PAYMENT_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutos
-const MP_TIMEOUT_MS = 30 * 60 * 1000; // folga de 30 min no Pix do MP
 
 const isOwner = (req: Request) =>
   (req.headers.get("x-admin-token") || "") === (process.env.ADMIN_TOKEN || "") &&
   !!process.env.ADMIN_TOKEN;
+
+const FREIGHT_NOTE = "Entrega para todo o Brasil — o valor do frete é combinado após o pedido, sem cobrança no checkout.";
+
+// CPF: 11 dígitos, rejeita todos iguais e valida os 2 dígitos verificadores.
+function isValidCpf(raw: string): boolean {
+  const d = raw.replace(/\D/g, "");
+  if (d.length !== 11 || /^(\d)\1{10}$/.test(d)) return false;
+  const check = (len: number) => {
+    let sum = 0;
+    for (let i = 0; i < len; i++) sum += Number(d[i]) * (len + 1 - i);
+    const r = (sum * 10) % 11;
+    return (r === 10 ? 0 : r) === Number(d[len]);
+  };
+  return check(9) && check(10);
+}
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" } });
@@ -42,18 +56,58 @@ const names = (full: string) => {
 
 const createOrderSchema = z.object({
   items: z.array(z.object({ productId: z.number(), size: z.enum(["P", "M", "G", "GG", "Único"]), qty: z.number().int().min(1).max(20) })).min(1),
-  customer: z.object({ name: z.string(), email: z.string().email(), phone: z.string(), cpf: z.string() }),
-  address: z.object({ cep: z.string(), street: z.string(), number: z.string(), complement: z.string().optional(), district: z.string(), city: z.string(), state: z.string().length(2) }),
+  customer: z.object({
+    name: z.string().trim().min(2),
+    email: z.string().email(),
+    phone: z.string().refine((v) => { const d = v.replace(/\D/g, ""); return d.length >= 10 && d.length <= 11; }, "Telefone deve ter 10 ou 11 dígitos."),
+    cpf: z.string().refine((v) => isValidCpf(v), "CPF inválido."),
+  }),
+  address: z.object({
+    cep: z.string().refine((v) => v.replace(/\D/g, "").length === 8, "CEP deve ter 8 dígitos."),
+    street: z.string(), number: z.string(), complement: z.string().optional(), district: z.string(), city: z.string(), state: z.string().length(2),
+  }),
   payment: z.object({ method: z.enum(["pix", "credit", "debit"]), cardToken: z.string().optional(), paymentMethodId: z.string().optional(), issuerId: z.string().optional(), installments: z.number().int().min(1).max(12).default(1) }),
 });
 
+// Devolução de estoque idempotente: o carimbo stock_returned_at (coluna
+// criada pela migração 0011 e garantida na subida) só deixa a devolução
+// acontecer uma vez por pedido — cancelar/expirar/recusar duas vezes
+// (cliente + polling + expiração) não devolve o estoque em duplicata.
 async function returnStock(orderId: number) {
+  try {
+    const res: any = await db.run(sql`UPDATE orders SET stock_returned_at = ${Date.now()} WHERE id = ${orderId} AND stock_returned_at IS NULL`);
+    if (!(res?.rowsAffected > 0)) return; // já devolvido antes
+  } catch (e) {
+    // Coluna ainda não existe (banco anterior à migração 0011): cria e tenta de novo.
+    try { await db.run(sql`ALTER TABLE orders ADD COLUMN stock_returned_at INTEGER`); } catch {}
+    try {
+      const res: any = await db.run(sql`UPDATE orders SET stock_returned_at = ${Date.now()} WHERE id = ${orderId} AND stock_returned_at IS NULL`);
+      if (!(res?.rowsAffected > 0)) return;
+    } catch (e2) { console.error("returnStock: não foi possível carimbar stock_returned_at:", e2); return; }
+  }
   const items = await db.select().from(orderItems).where(eq(orderItems.orderId, orderId));
   for (const it of items) {
-    // Devolução atômica (stock = stock + qty): duas devoluções
-    // simultâneas do mesmo pedido não se sobrescrevem.
     await db.run(sql`UPDATE products SET stock = stock + ${it.qty} WHERE id = ${it.productId}`);
   }
+}
+
+// Transição de status atômica: só muda se o pedido ainda não estiver num
+// estado terminal (pago, recusado ou já cancelado/expirado). Devolve true
+// só quando a transição realmente aconteceu — é isso que decide se o
+// estoque volta (nunca em cima de um pedido já cancelado/expirado).
+const TERMINAL_ORDER_STATUSES = ["cancelado", "cancelado_expirado", "cancelado_cliente", "pagamento_recusado", "pago"];
+async function transitionOrder(orderId: number, status: string, paymentStatus: string, detail: string | null): Promise<boolean> {
+  const res: any = await db.run(sql`UPDATE orders SET status = ${status}, payment_status = ${paymentStatus}, payment_detail = ${detail} WHERE id = ${orderId} AND payment_status <> 'approved' AND status NOT IN ('cancelado', 'cancelado_expirado', 'cancelado_cliente', 'pagamento_recusado', 'pago')`);
+  return (res?.rowsAffected ?? 0) > 0;
+}
+
+// Prova para cancelar/expirar: token do dono OU (código + e-mail do
+// cliente igual ao do pedido). Sem prova, qualquer pessoa com o código
+// cancelaria o pedido de outra pessoa.
+function canCancelOrder(req: Request, body: any, order: typeof orders.$inferSelect): boolean {
+  if (isOwner(req)) return true;
+  const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+  return !!email && email === order.customerEmail.toLowerCase();
 }
 
 async function notifyApproved(order: typeof orders.$inferSelect) {
@@ -100,9 +154,9 @@ async function pollPayment(orderId: number, mpId: number | string, expiresAt: nu
   }
   const [o] = await db.select().from(orders).where(eq(orders.id, orderId));
   if (o && o.paymentStatus !== "approved") {
-    try { if (o.mpPaymentId) await cancelPayment(o.mpPaymentId); } catch {}
-    await db.update(orders).set({ paymentStatus: "cancelled", status: "cancelado_expirado", paymentDetail: "Pagamento não confirmado em 5 minutos: pedido cancelado e produto devolvido ao estoque." }).where(eq(orders.id, orderId));
-    await returnStock(orderId);
+    try { if (o.mpPaymentId) await cancelPayment(o.mpPaymentId); } catch (e) { console.error("pollPayment: cancelPayment falhou:", e); }
+    const moved = await transitionOrder(orderId, "cancelado_expirado", "cancelled", "Pagamento não confirmado em 5 minutos: pedido cancelado e produto devolvido ao estoque.");
+    if (moved) await returnStock(orderId);
   }
 }
 
@@ -126,20 +180,26 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
   },
   async updateProduct(req, body) {
     if (!isOwner(req)) return bad("Só o dono pode alterar produtos.", 403);
-    const { productId, priceCents, stock } = z.object({ productId: z.number(), priceCents: z.number().int().min(0).max(100000000), stock: z.number().int().min(0).max(100000) }).parse(body);
+    const { productId, priceCents, stock } = z.object({ productId: z.number(), priceCents: z.number().int().min(1).max(100000000), stock: z.number().int().min(0).max(100000) }).parse(body);
     const [target] = await db.select().from(products).where(eq(products.id, productId));
     if (!target) return bad("Produto não encontrado.", 404);
-    // Preço único dos conjuntos: ao alterar o preço de um conjunto, TODOS
-    // os conjuntos passam a custar o mesmo valor. O estoque continua
+    // Preço único dos conjuntos: ao alterar o preço de um conjunto, os
+    // OUTROS conjuntos passam a custar o mesmo valor — EXCETO o produto
+    // de teste id 1 / conjunto-azul-preto (R$ 1,00), que nunca entra no
+    // sync e nunca é sobrescrito por ele (foi assim que todos os
+    // conjuntos foram arrastados para R$ 1,00). O estoque continua
     // separado por peça (só o produto editado tem o estoque alterado).
     // Nenhum preço novo é inventado aqui — o valor é o que o dono digitou.
-    if (target.category === "Conjuntos") {
-      await db.update(products).set({ priceCents }).where(eq(products.category, "Conjuntos"));
+    // O teste é pelo SLUG, não pelo id: o id do produto de teste é 1
+    // no banco ao vivo, mas pode ser outro em outro banco (o id 1 pode
+    // ser outro conjunto) — só o slug conjunto-azul-preto é estável.
+    if (target.category === "Conjuntos" && target.slug !== "conjunto-azul-preto") {
+      await db.run(sql`UPDATE products SET price_cents = ${priceCents} WHERE category = 'Conjuntos' AND slug <> 'conjunto-azul-preto'`);
     } else {
       await db.update(products).set({ priceCents }).where(eq(products.id, productId));
     }
     await db.update(products).set({ stock }).where(eq(products.id, productId));
-    return json({ ok: true, priceSyncedToAllConjuntos: target.category === "Conjuntos" });
+    return json({ ok: true, priceSyncedToAllConjuntos: target.category === "Conjuntos" && target.slug !== "conjunto-azul-preto" });
   },
   async listRestockAlerts(req) {
     if (!isOwner(req)) return bad("Só o dono da loja pode ver os avisos.", 403);
@@ -156,12 +216,16 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
     }).parse(body);
     const [p] = await db.select().from(products).where(eq(products.slug, productSlug));
     if (!p) return bad("Produto não encontrado.", 404);
-    await db.insert(restockAlerts).values({ productSlug, email: email.trim().toLowerCase(), phone: (phone || "").trim(), createdAt: Date.now() });
+    if (p.stock > 0) return bad("Este produto já está em estoque — pode comprar direto na loja.", 400);
+    // Dedupe por (slug, e-mail): o índice único da migração 0011 +
+    // onConflictDoNothing fazem o segundo pedido do mesmo e-mail para
+    // a mesma peça virar no-op, sem duplicar a lista do dono.
+    await db.insert(restockAlerts).values({ productSlug, email: email.trim().toLowerCase(), phone: (phone || "").trim(), createdAt: Date.now() }).onConflictDoNothing({ target: [restockAlerts.productSlug, restockAlerts.email] });
     return json({ ok: true });
   },
   async getSettings() {
     const [s] = await db.select().from(storeSettings).where(eq(storeSettings.id, 1));
-    return json({ instagramHandle: s?.instagramHandle ?? "@2kimports_reserva", shippingNote: s?.shippingNote ?? "Frete calculado no checkout por CEP.", freeShippingThresholdCents: s?.freeShippingThresholdCents ?? null });
+    return json({ instagramHandle: s?.instagramHandle ?? "@2kimports_reserva", shippingNote: s?.shippingNote ?? FREIGHT_NOTE, freeShippingThresholdCents: s?.freeShippingThresholdCents ?? null });
   },
   async updateSettings(req, body) {
     if (!isOwner(req)) return bad("Só o dono pode alterar as configurações.", 403);
@@ -173,10 +237,38 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
     const { code: c } = z.object({ code: z.string() }).parse(body);
     const [o] = await db.select().from(orders).where(eq(orders.code, c));
     if (!o) return bad("Pedido não encontrado.", 404);
-    // Itens inclusos: a tela de confirmação e o "Acompanhar pedido"
-    // precisam listar as peças; o erro técnico segue só para o dono.
-    const items = await db.select().from(orderItems).where(eq(orderItems.orderId, o.id));
-    return json({ ...o, items, paymentDetail: null });
+    // Reconciliação: pedido pendente com mpPaymentId (ex.: Pix pago
+    // enquanto o Render dormia e o polling não rodou) — consulta o
+    // Mercado Pago uma vez e atualiza o status, em vez de deixar o
+    // cliente preso em "aguardando" com o pagamento já aprovado.
+    if (o.mpPaymentId && (o.paymentStatus === "pending" || o.paymentStatus === "in_process" || o.paymentStatus === "processando")) {
+      try {
+        const mp = await getPayment(o.mpPaymentId);
+        if (mp.status === "approved") {
+          await db.update(orders).set({ paymentStatus: "approved", status: "pago", paymentDetail: "accredited" }).where(eq(orders.id, o.id));
+          const [fresh] = await db.select().from(orders).where(eq(orders.id, o.id));
+          if (fresh && !fresh.emailNotifiedAt) await notifyApproved(fresh);
+        } else if (mp.status === "rejected" || mp.status === "cancelled") {
+          await db.update(orders).set({ paymentStatus: mp.status, status: "pagamento_recusado", paymentDetail: mp.status_detail || mp.status }).where(eq(orders.id, o.id));
+          await returnStock(o.id);
+        }
+      } catch (e) { console.error("getOrderStatus: reconciliação com Mercado Pago falhou:", e); }
+    }
+    const [fresh] = await db.select().from(orders).where(eq(orders.id, o.id));
+    const cur = fresh ?? o;
+    // SEM PII: esta rota é pública (só o código do pedido). Nunca
+    // devolve CPF, e-mail, telefone, endereço nem mpPaymentId.
+    const items = await db.select().from(orderItems).where(eq(orderItems.orderId, cur.id));
+    const pending = cur.paymentStatus === "pending" || cur.paymentStatus === "in_process" || cur.paymentStatus === "processando";
+    return json({
+      code: cur.code, status: cur.status, paymentStatus: cur.paymentStatus,
+      totalCents: cur.totalCents,
+      items: items.map((i) => ({ name: i.name, size: i.size, qty: i.qty, unitPriceCents: i.unitPriceCents })),
+      paymentExpiresAt: cur.paymentExpiresAt,
+      // QR Code / copia e cola só enquanto o Pix aguarda pagamento.
+      pixQrBase64: pending ? cur.pixQrBase64 : null,
+      pixCopyPaste: pending ? cur.pixCopyPaste : null,
+    });
   },
   async createOrder(_req, body) {
     const input = createOrderSchema.parse(body);
@@ -278,7 +370,9 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
       return json({ code: orderCode, paymentStatus: "rejected", friendlyError: friendlyError(detail, input.payment.method) }, 200);
     }
   },
-  async recordPaymentResult(_req, body) {
+  async recordPaymentResult(req, body) {
+    // Superfície morta (o frontend não chama): só o dono, com token.
+    if (!isOwner(req)) return bad("Só o dono da loja pode registrar resultado de pagamento.", 403);
     const { code: c, paymentStatus, mpPaymentId, paymentDetail, pixQrBase64, pixCopyPaste } = z.object({
       code: z.string(), paymentStatus: z.enum(["approved", "pending", "in_process", "rejected", "cancelled", "refunded"]),
       mpPaymentId: z.string().optional(), paymentDetail: z.string().max(4000).optional(),
@@ -286,6 +380,8 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
     }).parse(body);
     const [o] = await db.select().from(orders).where(eq(orders.code, c));
     if (!o) return bad("Pedido não encontrado.", 404);
+    // Pedido já aprovado não regride para outro status por aqui.
+    if (o.paymentStatus === "approved" && paymentStatus !== "approved") return json({ ok: true });
     await db.update(orders).set({
       paymentStatus, mpPaymentId: mpPaymentId ?? o.mpPaymentId, paymentDetail: paymentDetail ?? o.paymentDetail,
       pixQrBase64: pixQrBase64 ?? o.pixQrBase64, pixCopyPaste: pixCopyPaste ?? o.pixCopyPaste,
@@ -298,24 +394,26 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
     if (paymentStatus === "rejected" || paymentStatus === "cancelled") await returnStock(o.id);
     return json({ ok: true });
   },
-  async cancelOrder(_req, body) {
-    const { code: c } = z.object({ code: z.string() }).parse(body);
+  async cancelOrder(req, body) {
+    const { code: c } = z.object({ code: z.string(), email: z.string().optional() }).parse(body);
     const [o] = await db.select().from(orders).where(eq(orders.code, c));
     if (!o) return bad("Pedido não encontrado.", 404);
+    if (!canCancelOrder(req, body, o)) return bad("Para cancelar, informe o e-mail usado no pedido (ou o token do dono).", 403);
     if (o.paymentStatus === "approved") return bad("Pedido já pago, não pode ser cancelado.", 400);
-    try { if (o.mpPaymentId) await cancelPayment(o.mpPaymentId); } catch {}
-    await db.update(orders).set({ paymentStatus: "cancelled", status: "cancelado", paymentDetail: "Cancelado pelo cliente." }).where(eq(orders.id, o.id));
-    await returnStock(o.id);
+    try { if (o.mpPaymentId) await cancelPayment(o.mpPaymentId); } catch (e) { console.error("cancelOrder: cancelPayment falhou:", e); }
+    const moved = await transitionOrder(o.id, "cancelado", "cancelled", "Cancelado pelo cliente.");
+    if (moved) await returnStock(o.id);
     return json({ ok: true });
   },
-  async expireOrder(_req, body) {
-    const { code: c } = z.object({ code: z.string() }).parse(body);
+  async expireOrder(req, body) {
+    const { code: c } = z.object({ code: z.string(), email: z.string().optional() }).parse(body);
     const [o] = await db.select().from(orders).where(eq(orders.code, c));
     if (!o) return bad("Pedido não encontrado.", 404);
+    if (!canCancelOrder(req, body, o)) return bad("Para expirar o pedido, informe o e-mail usado no pedido (ou o token do dono).", 403);
     if (o.paymentStatus === "approved") return json({ ok: true });
-    try { if (o.mpPaymentId) await cancelPayment(o.mpPaymentId); } catch {}
-    await db.update(orders).set({ paymentStatus: "cancelled", status: "cancelado_expirado", paymentDetail: "Pagamento não confirmado em 5 minutos: pedido cancelado e produto devolvido ao estoque." }).where(eq(orders.id, o.id));
-    await returnStock(o.id);
+    try { if (o.mpPaymentId) await cancelPayment(o.mpPaymentId); } catch (e) { console.error("expireOrder: cancelPayment falhou:", e); }
+    const moved = await transitionOrder(o.id, "cancelado_expirado", "cancelled", "Pagamento não confirmado em 5 minutos: pedido cancelado e produto devolvido ao estoque.");
+    if (moved) await returnStock(o.id);
     return json({ ok: true });
   },
   async emailDiagnostics(req) {
@@ -344,15 +442,22 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
     const [fresh] = await db.select().from(orders).where(eq(orders.id, o.id));
     return json({ ok: true, sent, detail: fresh?.emailNoticeDetail ?? null });
   },
-  async markEmailNotified(_req, body) {
+  async markEmailNotified(req, body) {
+    if (!isOwner(req)) return bad("Só o dono da loja pode marcar e-mail como enviado.", 403);
     const { code: c, sent, detail } = z.object({ code: z.string(), sent: z.boolean(), detail: z.string().optional() }).parse(body);
-    await db.update(orders).set({ emailNotifiedAt: Date.now(), emailNoticeDetail: detail || null }).where(eq(orders.code, c));
+    const [o] = await db.select().from(orders).where(eq(orders.code, c));
+    if (!o) return bad("Pedido não encontrado.", 404);
+    // Só carimba quando o envio realmente aconteceu (sent===true).
+    if (sent) await db.update(orders).set({ emailNotifiedAt: Date.now(), emailNoticeDetail: detail || null }).where(eq(orders.id, o.id));
     return json({ ok: true });
   },
-  async markWhatsappNotified(_req, body) {
+  async markWhatsappNotified(req, body) {
     // Legado: a confirmação agora vai por e-mail; não dispara WhatsApp.
+    if (!isOwner(req)) return bad("Só o dono da loja pode marcar WhatsApp como enviado.", 403);
     const { code: c, sent, detail } = z.object({ code: z.string(), sent: z.boolean(), detail: z.string().optional() }).parse(body);
-    await db.update(orders).set({ whatsappNotifiedAt: Date.now(), whatsappNoticeDetail: detail || null }).where(eq(orders.code, c));
+    const [o] = await db.select().from(orders).where(eq(orders.code, c));
+    if (!o) return bad("Pedido não encontrado.", 404);
+    if (sent) await db.update(orders).set({ whatsappNotifiedAt: Date.now(), whatsappNoticeDetail: detail || null }).where(eq(orders.id, o.id));
     return json({ ok: true });
   },
 };
@@ -364,14 +469,43 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
 // estoque 0 — o dono libera cada cor no painel.
 // Configurações da loja (Instagram, aviso de frete, frete grátis): tabela
 // criada na subida se não existir, com 1 linha padrão (id 1).
+// Tabelas principais (migração 0011 / garantia de boot): CREATE TABLE IF
+// NOT EXISTS só cria quando falta — nunca apaga nem altera dados. Se o
+// banco estiver vazio (fresh DB), o boot cria o essencial e o seed
+// posterior completa o catálogo; se já existir, nada muda.
 try {
-  await db.run(sql`CREATE TABLE IF NOT EXISTS store_settings (id INTEGER PRIMARY KEY, instagram_handle TEXT NOT NULL DEFAULT '@2kimports_reserva', shipping_note TEXT NOT NULL DEFAULT 'Frete calculado no checkout por CEP.', free_shipping_threshold_cents INTEGER)`);
+  await db.run(sql`CREATE TABLE IF NOT EXISTS products (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', price_cents INTEGER NOT NULL DEFAULT 0, stock INTEGER NOT NULL DEFAULT 0, image_key TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0)`);
+  await db.run(sql`CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'aguardando_pagamento', payment_method TEXT, payment_status TEXT NOT NULL DEFAULT 'processando', payment_detail TEXT, mp_payment_id TEXT, pix_qr_base64 TEXT, pix_copy_paste TEXT, total_cents INTEGER NOT NULL, customer_name TEXT NOT NULL, customer_email TEXT NOT NULL, customer_phone TEXT NOT NULL, customer_cpf TEXT NOT NULL, cep TEXT NOT NULL, street TEXT NOT NULL, number TEXT NOT NULL, complement TEXT, district TEXT NOT NULL, city TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, payment_expires_at INTEGER, whatsapp_notified_at INTEGER, whatsapp_notice_detail TEXT, email_notified_at INTEGER, email_notice_detail TEXT, stock_returned_at INTEGER)`);
+  await db.run(sql`CREATE TABLE IF NOT EXISTS order_items (id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL, product_id INTEGER NOT NULL, name TEXT NOT NULL, size TEXT NOT NULL, qty INTEGER NOT NULL, unit_price_cents INTEGER NOT NULL)`);
+  // Coluna da devolução idempotente (migração 0011): ADD COLUMN falha se
+  // já existir, por isso o try/catch — é esperado no segundo boot.
+  try { await db.run(sql`ALTER TABLE orders ADD COLUMN stock_returned_at INTEGER`); } catch {}
+  await db.run(sql`CREATE UNIQUE INDEX IF NOT EXISTS restock_alerts_slug_email ON restock_alerts (product_slug, email)`);
+} catch (e) {
+  console.error("Falha ao garantir tabelas principais:", e);
+}
+
+try {
+  await db.run(sql`CREATE TABLE IF NOT EXISTS store_settings (id INTEGER PRIMARY KEY, instagram_handle TEXT NOT NULL DEFAULT '@2kimports_reserva', shipping_note TEXT NOT NULL DEFAULT 'Entrega para todo o Brasil — o valor do frete é combinado após o pedido, sem cobrança no checkout.', free_shipping_threshold_cents INTEGER)`);
   await db.insert(storeSettings).values({ id: 1 }).onConflictDoNothing();
   // Migração do handle antigo para o novo (só se ainda estiver o antigo,
   // para não sobrescrever um handle que o dono troque depois no painel).
   await db.run(sql`UPDATE store_settings SET instagram_handle = '@2kimports_reserva' WHERE id = 1 AND instagram_handle = '@2kdostrampos7'`);
+  // Aviso de frete honesto: o texto antigo prometia cálculo por CEP no
+  // checkout, que nunca existiu — troca só se ainda estiver o antigo.
+  await db.run(sql`UPDATE store_settings SET shipping_note = ${FREIGHT_NOTE} WHERE id = 1 AND shipping_note = 'Frete calculado no checkout por CEP.'`);
 } catch (e) {
   console.error("Falha ao garantir store_settings:", e);
+}
+
+// Restaura o preço dos conjuntos (exceto o produto de teste id 1 /
+// conjunto-azul-preto, R$ 1,00): o sync de preço único arrastou todos
+// para R$ 1,00. Preço definido pelo dono: R$ 264,90 (26490 centavos).
+// Idempotente e por slug — só toca quem está fora do preço certo.
+try {
+  await db.run(sql`UPDATE products SET price_cents = 26490 WHERE slug IN ('conjunto-cinza-preto', 'conjunto-rosa', 'conjunto-branco-azul', 'conjunto-preto-branco') AND price_cents <> 26490`);
+} catch (e) {
+  console.error("Falha ao restaurar preço dos conjuntos:", e);
 }
 
 const NEW_CONJUNTOS = [

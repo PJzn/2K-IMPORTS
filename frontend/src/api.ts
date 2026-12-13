@@ -56,7 +56,8 @@ export type Order = {
 export type StoreSettings = {
   instagramHandle: string;
   shippingNote: string;
-  freeShippingAboveCents: number | null;
+  // Nome alinhado com o backend (flat): freeShippingThresholdCents.
+  freeShippingThresholdCents: number | null;
 };
 
 export type RestockAlert = {
@@ -124,7 +125,7 @@ function toOrder(raw: any, items?: OrderItem[]): Order {
     pixQrBase64: raw.pixQrBase64 ?? null,
     pixCopyPaste: raw.pixCopyPaste ?? null,
     totalCents: raw.totalCents,
-    customerName: raw.customerName,
+    customerName: raw.customerName ?? "",
     customerEmail: raw.customerEmail,
     customerPhone: raw.customerPhone,
     addressLine:
@@ -160,30 +161,37 @@ export const api = {
     return { order: toOrder(raw, raw.items) };
   },
   getSettings: async (): Promise<StoreSettings> => {
-    const data = await call<{ settings?: Partial<StoreSettings> }>("getSettings", {}, adminToken());
-    const s = data.settings ?? {};
+    // Backend devolve FLAT: { instagramHandle, shippingNote,
+    // freeShippingThresholdCents } — sem embrulho { settings } e sem o
+    // nome antigo freeShippingAboveCents (que o backend ignorava).
+    const data = await call<Partial<StoreSettings>>("getSettings", {}, adminToken());
+    const s: any = data ?? {};
     return {
       instagramHandle: typeof s.instagramHandle === "string" ? s.instagramHandle : "",
       shippingNote: typeof s.shippingNote === "string" ? s.shippingNote : "",
-      freeShippingAboveCents:
-        typeof s.freeShippingAboveCents === "number" && s.freeShippingAboveCents > 0
-          ? s.freeShippingAboveCents
+      freeShippingThresholdCents:
+        typeof s.freeShippingThresholdCents === "number" && s.freeShippingThresholdCents > 0
+          ? s.freeShippingThresholdCents
           : null,
     };
   },
   updateSettings: (settings: StoreSettings) =>
-    call<{ ok: boolean }>("updateSettings", { settings }, adminToken()),
+    // Envia FLAT, com o nome que o backend lê (freeShippingThresholdCents).
+    call<{ ok: boolean }>("updateSettings", settings, adminToken()),
   createOrder: (args: CreateOrderArgs) =>
     call<{ code: string; totalCents?: number; paymentStatus: string }>("createOrder", args),
-  recordPaymentResult: (args: any) => call("recordPaymentResult", args),
-  cancelOrder: (code: string) => call<{ ok: boolean }>("cancelOrder", { code }),
-  expireOrder: (code: string) => call<{ ok: boolean }>("expireOrder", { code }),
-  markEmailNotified: (args: any) => call("markEmailNotified", args),
+  recordPaymentResult: (args: any) => call("recordPaymentResult", args, adminToken()),
+  // Cancelar/expirar exige prova: token do dono OU o e-mail usado no pedido.
+  cancelOrder: (code: string, email?: string) =>
+    call<{ ok: boolean }>("cancelOrder", { code, ...(email ? { email } : {}) }),
+  expireOrder: (code: string, email?: string) =>
+    call<{ ok: boolean }>("expireOrder", { code, ...(email ? { email } : {}) }),
+  markEmailNotified: (args: any) => call("markEmailNotified", args, adminToken()),
   resendConfirmationEmail: (code: string) =>
     call<{ ok: boolean; sent: boolean; detail?: string | null }>("resendConfirmationEmail", { code }, adminToken()),
   emailDiagnostics: async (): Promise<{ resendKeyConfigured: boolean; ownerEmailConfigured: boolean; from: string }> =>
     call("emailDiagnostics", {}, adminToken()),
-  markWhatsappNotified: (args: any) => call("markWhatsappNotified", args),
+  markWhatsappNotified: (args: any) => call("markWhatsappNotified", args, adminToken()),
   // "Avise-me quando voltar": público, sem token. Se o backend ainda não
   // tiver a rota, o App cai para o fallback em localStorage.
   notifyRestock: (args: { productSlug: string; email: string; phone?: string }) =>

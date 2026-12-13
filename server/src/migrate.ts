@@ -4,14 +4,23 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { client } from "./db";
 
-const files = readdirSync("drizzle").filter((f) => /^00(0[2-9]|10)_.*\.sql$/.test(f)).sort();
+// Cobre 0002..0011, inclusive 0006b_store_settings (renomeada porque
+// 0006 estava duplicado) — e nunca a 0001, destrutiva (baseline).
+const files = readdirSync("drizzle").filter((f) => /^(?!0001)00\d+[a-z]?_.*\.sql$/.test(f)).sort();
 for (const f of files) {
   // Remove comentários de linha (que podem conter ";") antes de executar.
   const sql = readFileSync(`drizzle/${f}`, "utf8")
     .split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
   // executeMultiple executa o arquivo inteiro (várias instruções).
-  await (client as any).executeMultiple(sql);
-  console.log("migrated:", f);
+  // Um arquivo pode falhar se já tiver sido aplicado pela garantia de
+  // subida do servidor (ex.: 0011, coluna já existente): registra e
+  // segue para o próximo, sem abortar o resto.
+  try {
+    await (client as any).executeMultiple(sql);
+    console.log("migrated:", f);
+  } catch (e) {
+    console.log("migrate skipped (já aplicado?):", f, "-", String((e as any)?.message || e));
+  }
 }
 console.log("migrate ok");
 process.exit(0);

@@ -18,7 +18,7 @@ export const products = sqliteTable("products", {
 export const storeSettings = sqliteTable("store_settings", {
   id: integer("id").primaryKey(),
   instagramHandle: text("instagram_handle").notNull().default("@2kimports_reserva"),
-  shippingNote: text("shipping_note").notNull().default("Frete calculado no checkout por CEP."),
+  shippingNote: text("shipping_note").notNull().default("Entrega para todo o Brasil — o valor do frete é combinado após o pedido, sem cobrança no checkout."),
   freeShippingThresholdCents: integer("free_shipping_threshold_cents"),
 });
 
@@ -50,6 +50,7 @@ export const orders = sqliteTable("orders", {
   whatsappNoticeDetail: text("whatsapp_notice_detail"),
   emailNotifiedAt: integer("email_notified_at"),
   emailNoticeDetail: text("email_notice_detail"),
+  stockReturnedAt: integer("stock_returned_at"),
 });
 
 export const orderItems = sqliteTable("order_items", {
