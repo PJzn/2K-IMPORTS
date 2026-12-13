@@ -20,7 +20,9 @@ import modeloRosa from "./assets/modelo-rosa.webp";
 import modeloPreto from "./assets/modelo-preto.webp";
 import modeloBrancoAzul from "./assets/modelo-branco-azul.webp";
 import modeloPretoBranco from "./assets/modelo-preto-branco.webp";
-// Óculos / Lupas — fotos geradas para a loja (o dono troca por foto real depois).
+// Óculos / Lupas — feitos a partir da foto real do óculos que o dono
+// mandou (armação dourada sem aro, detalhe de onça): ouro com modelo
+// vestindo, prata e preto em foto de produto.
 import oculosPrataImg from "./assets/oculos-prata.webp";
 import oculosDouradoImg from "./assets/oculos-dourado.webp";
 import oculosPretoImg from "./assets/oculos-preto.webp";
@@ -796,13 +798,14 @@ function RestockAlertForm({ productSlug, productName }: { productSlug: string; p
   );
 }
 
-/** Vídeo promocional da loja (vertical 9:16, sem som): 3 clips — a
-    coleção passando, o modelo vestindo o conjunto e o "em breve"
-    do lançamento. Mudo, em loop, com botão de pausar/retomar. */
+/** Vídeo promocional da loja (vertical 9:16, sem som): 3 clips com as
+    roupas novas que o dono mandou — as peças penduradas, o modelo
+    andando com o conjunto azul claro e o modelo andando com o
+    conjunto preto. Mudo, em loop, com botão de pausar/retomar. */
 const PROMO_VIDEOS = [
-  { src: promo1Video, label: "A coleção passando", caption: "As peças da nova coleção" },
-  { src: promo2Video, label: "Vestindo o conjunto", caption: "Conjunto Syna World no corpo" },
-  { src: promo3Video, label: "Em breve", caption: "Lançamento 30/01/2027, às 16h" },
+  { src: promo1Video, label: "As peças penduradas", caption: "Os conjuntos novos pendurados" },
+  { src: promo2Video, label: "Vestindo o conjunto azul", caption: "Conjunto azul claro Syna World no corpo" },
+  { src: promo3Video, label: "Vestindo o conjunto preto", caption: "Conjunto preto Syna World no corpo" },
 ];
 function PromoVideoSection() {
   const refs = useRef<(HTMLVideoElement | null)[]>([]);
