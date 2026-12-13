@@ -2656,6 +2656,11 @@ function OwnerPanel({ products, onBack }: { products: Product[]; onBack: () => v
     onError: (e) => setNotice(e instanceof Error ? e.message : "Não foi possível salvar."),
     onSuccess: () => { setNotice("Salvo! A vitrine já atualizou."); void queryClient.invalidateQueries({ queryKey: ["store"] }); },
   });
+  const resendEmail = useMutation({
+    mutationFn: (code: string) => api.resendConfirmationEmail(code),
+    onError: (e) => setNotice(e instanceof Error ? e.message : "Não foi possível reenviar o e-mail."),
+    onSuccess: (r) => { setNotice(r.sent ? "E-mails reenviados ao cliente e a você." : `Reenvio falhou: ${r.detail ?? "veja o detalhe do pedido."}`); void queryClient.invalidateQueries({ queryKey: ["orders"] }); },
+  });
   return (
     <section className="py-8">
       <button type="button" onClick={onBack} className="flex items-center gap-2 text-sm font-bold text-[var(--dim)]">
@@ -2747,6 +2752,16 @@ function OwnerPanel({ products, onBack }: { products: Product[]; onBack: () => v
                 {o.emailNotified
                   ? "E-mails de confirmação enviados ao cliente e a você."
                   : o.emailNoticeDetail ?? "E-mails de confirmação a caminho (cliente e você)."}
+                {!o.emailNotified && (
+                  <button
+                    type="button"
+                    onClick={() => resendEmail.mutate(o.code)}
+                    disabled={resendEmail.isPending}
+                    className="ml-2 rounded-full border border-blue-400/50 px-3 py-1 text-xs font-black uppercase text-blue-200 disabled:opacity-40"
+                  >
+                    Reenviar e-mail
+                  </button>
+                )}
               </p>
             )}
             <p className="mt-1 flex items-center gap-1.5 text-[var(--dim)]"><Truck size={14} /> {o.addressLine}</p>
