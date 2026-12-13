@@ -5,13 +5,13 @@
 // ctx.agent.spawnTask (Mercado Pago/Gmail) -> chamadas diretas ao
 // Mercado Pago (mercadopago.ts) e ao Resend (email.ts).
 // start: `bun run start` (ou `bun server/src/index.ts` em dev).
-import { asc, eq } from "drizzle-orm";
+import { asc, desc, eq } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "./db";
 import { orderItems, orders, products, restockAlerts, storeSettings } from "./schema";
 import { cancelPayment, createPayment, getPayment } from "./mercadopago";
-import { confirmationEmailHtml, sendConfirmationEmail } from "./email";
+import { confirmationEmailHtml, resolveFrom, sendConfirmationEmail } from "./email";
 
 const PORT = Number(process.env.PORT || 3000);
 const PAYMENT_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutos
@@ -113,7 +113,10 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
   },
   async listOrders(req) {
     if (!isOwner(req)) return bad("Só o dono da loja pode ver os pedidos.", 403);
-    const list = await db.select().from(orders).orderBy(asc(orders.createdAt));
+    // Mais recentes primeiro: antes era ascendente e o pedido aprovado
+    // ficava no fim da lista, abaixo de todos os testes antigos — o dono
+    // olhava o painel e não via os pedidos recentes.
+    const list = await db.select().from(orders).orderBy(desc(orders.createdAt));
     const out = [];
     for (const o of list) {
       const items = await db.select().from(orderItems).where(eq(orderItems.orderId, o.id));
@@ -314,6 +317,17 @@ const handlers: Record<string, (req: Request, body: any) => Promise<Response>> =
     await db.update(orders).set({ paymentStatus: "cancelled", status: "cancelado_expirado", paymentDetail: "Pagamento não confirmado em 5 minutos: pedido cancelado e produto devolvido ao estoque." }).where(eq(orders.id, o.id));
     await returnStock(o.id);
     return json({ ok: true });
+  },
+  async emailDiagnostics(req) {
+    // Só o dono. Devolve apenas booleanos e o remetente em uso — nunca
+    // valores de segredos. Serve para o painel mostrar por que o e-mail
+    // de confirmação não está chegando, sem precisar ler log do Render.
+    if (!isOwner(req)) return bad("Só o dono da loja pode ver o diagnóstico.", 403);
+    return json({
+      resendKeyConfigured: Boolean(process.env.RESEND_API_KEY),
+      ownerEmailConfigured: Boolean(process.env.OWNER_EMAIL),
+      from: resolveFrom(),
+    });
   },
   async resendConfirmationEmail(req, body) {
     // Só o dono, só pedido APROVADO, só se ainda não foi notificado.
