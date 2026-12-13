@@ -18,14 +18,14 @@ export const products = sqliteTable("products", {
 export const storeSettings = sqliteTable("store_settings", {
   id: integer("id").primaryKey(),
   instagramHandle: text("instagram_handle").notNull().default("@2kimports_reserva"),
-  shippingNote: text("shipping_note").notNull().default("Frete calculado no checkout por CEP: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias), a partir do CEP 27700-240, nº 281."),
+  shippingNote: text("shipping_note").notNull().default("Frete calculado no checkout por CEP: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias), a partir do CEP 20770-240, nº 281."),
   freeShippingThresholdCents: integer("free_shipping_threshold_cents"),
   // Frete: R$ 1,30/km (Padrão) e R$ 1,70/km (Premium) a partir do CEP
-  // de origem 27700-240, nº 281. Editável no painel do dono.
+  // de origem 20770-240, nº 281. Editável no painel do dono.
   freightRateCentsPerKm: integer("freight_rate_cents_per_km").notNull().default(130),
   standardRateCentsPerKm: integer("standard_rate_cents_per_km").notNull().default(130),
   premiumRateCentsPerKm: integer("premium_rate_cents_per_km").notNull().default(170),
-  originCep: text("origin_cep").notNull().default("27700-240"),
+  originCep: text("origin_cep").notNull().default("20770-240"),
 });
 
 export const orders = sqliteTable("orders", {
@@ -40,7 +40,7 @@ export const orders = sqliteTable("orders", {
   pixCopyPaste: text("pix_copy_paste"),
   totalCents: integer("total_cents").notNull(),
   // Frete cobrado no pedido (R$ 1,30/km Padrão ou R$ 1,70/km Premium, a
-  // partir do CEP 27700-240, nº 281): calculado no servidor em
+  // partir do CEP 20770-240, nº 281): calculado no servidor em
   // createOrder a partir do CEP — o valor do frontend nunca é confiado.
   // totalCents = produtos + freightCents.
   freightCents: integer("freight_cents").notNull().default(0),
