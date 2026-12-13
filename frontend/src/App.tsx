@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 ArrowLeft, BadgeCheck, Bell, Clock, CreditCard, Heart, Landmark, Loader2, Lock, Mail, MessageCircle, Minus, Pause, Play, Plus,
-QrCode, Ruler, Search, Share2, ShieldCheck, ShoppingBag, Star, Trash2, Truck, Wrench, X,
+Instagram, QrCode, Ruler, Search, Share2, ShieldCheck, ShoppingBag, Star, Trash2, Truck, Wrench, X,
 } from "lucide-react";
 import { api, type DeliveryOptionId, type FreightQuote, type Product, type StoreSettings } from "./api";
 import conjuntoImg from "./assets/conjunto.webp";
@@ -107,7 +107,7 @@ type SortOrder = "recentes" | "menor-preco" | "maior-preco";
 
 const FAVORITES_KEY = "imports-favorites";
 const RECENT_KEY = "imports-recent";
-const DEFAULT_SHIPPING_NOTE = "Frete calculado no checkout por CEP: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias), a partir do CEP 20770-240, nº 281.";
+const DEFAULT_SHIPPING_NOTE = "Frete calculado no checkout pelo seu CEP. Enviado do RJ: no Rio de Janeiro, Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias). Fora do RJ, frete fixo de R$ 30,00 nas duas opções.";
 const DEFAULT_INSTAGRAM_HANDLE = "@2kimports_reserva"; // o dono pode trocar no painel da loja
 const DEFAULT_SETTINGS: StoreSettings = {
   instagramHandle: DEFAULT_INSTAGRAM_HANDLE,
@@ -116,8 +116,6 @@ const DEFAULT_SETTINGS: StoreSettings = {
   freightRateCentsPerKm: 130,
   standardRateCentsPerKm: 130,
   premiumRateCentsPerKm: 170,
-  originCep: "20770-240",
-  freightOrigin: "CEP 20770-240, nº 281",
   maintenanceMode: false,
 };
 
@@ -630,13 +628,32 @@ export function App() {
               <p className="mt-4 flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--dim)]">
                 <Truck size={16} className="shrink-0 text-sky-400" />
                 <span>{settings.shippingNote || DEFAULT_SHIPPING_NOTE}</span>
-                {/* Frete por CEP: Padrão R$ 1,30/km (até 15 dias) ou
-                    Premium R$ 1,70/km (até 9 dias), a partir do CEP
-                    20770-240, nº 281 — calculado no checkout. Se o dono
-                    configurar frete grátis acima de um valor no painel,
-                    ele vale. */}
+                {/* Frete por CEP: no RJ por km (Padrão R$ 1,30/km até
+                    15 dias / Premium R$ 1,70/km até 9 dias); fora do RJ,
+                    frete fixo de R$ 30,00 nas duas opções — calculado no
+                    checkout. Enviado do RJ, sem exibir endereço de origem. */}
               </p>
             </section>
+
+            {/* Instagram em destaque no topo: segue a loja e vê os vídeos e
+                novidades por lá. O vídeo promocional fica logo abaixo. */}
+            <a
+              href={`https://instagram.com/${(settings.instagramHandle || DEFAULT_INSTAGRAM_HANDLE).replace(/^@/, "")}`}
+              target="_blank" rel="noreferrer"
+              className="mt-8 flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-sky-400/40 bg-gradient-to-r from-sky-500/25 via-[#0d1220] to-fuchsia-500/20 p-4 shadow-lg shadow-black/20 transition hover:border-sky-400"
+              aria-label="Seguir a 2K Imports no Instagram"
+            >
+              <span className="flex items-center gap-3">
+                <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-400 to-fuchsia-500 text-white">
+                  <Instagram size={24} />
+                </span>
+                <span>
+                  <span className="block text-sm font-black uppercase tracking-wide text-white">Siga a loja no Instagram</span>
+                  <span className="block text-sm font-semibold text-sky-300">{settings.instagramHandle || DEFAULT_INSTAGRAM_HANDLE} · novidades, vídeos e bastidores</span>
+                </span>
+              </span>
+              <span className="rounded-2xl bg-white px-4 py-2.5 text-sm font-black uppercase tracking-wide text-black">Seguir →</span>
+            </a>
 
             <PromoVideoSection />
 
@@ -1223,7 +1240,7 @@ function HelpSections({ instagramHandle }: { instagramHandle: string }) {
         <summary className={summaryCls}>Dúvidas frequentes (FAQ)</summary>
         <div className={textCls}>
           <p><strong className="text-white">Como escolho o tamanho?</strong> As peças vão de P a GG. Toque em “Guia de medidas” ao lado dos tamanhos para ver a tabela aproximada em cm.</p>
-          <p className="mt-2"><strong className="text-white">Como recebo meu pedido?</strong> Enviamos para o endereço do checkout. O frete é calculado no checkout pelo seu CEP, a partir do CEP 20770-240, nº 281: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias). Você escolhe a opção no checkout.</p>
+          <p className="mt-2"><strong className="text-white">Como recebo meu pedido?</strong> Enviamos do Rio de Janeiro para o endereço do checkout. O frete é calculado no checkout pelo seu CEP: no RJ, Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias); fora do RJ, frete fixo de R$ 30,00 nas duas opções. Você escolhe a opção no checkout.</p>
           <p className="mt-2"><strong className="text-white">Como pago?</strong> No checkout da própria loja: Pix, cartão de crédito em até 12x ou débito. O pagamento é processado pelo Mercado Pago, por trás, sem sair da loja.</p>
           <p className="mt-2"><strong className="text-white">Quanto tempo tenho para pagar no Pix?</strong> 5 minutos a partir do momento em que o QR Code aparece na tela. Acabou o tempo sem pagamento, o pedido é cancelado e a peça volta ao estoque.</p>
           <p className="mt-2"><strong className="text-white">Posso trocar?</strong> Sim, em até 7 dias por arrependimento (CDC), com a peça sem uso e com etiqueta. Troca por tamanho ou defeito também é possível — fale com a loja pelo Instagram {instagramHandle}.</p>
@@ -1233,9 +1250,10 @@ function HelpSections({ instagramHandle }: { instagramHandle: string }) {
       <details id="entrega" className={itemCls}>
         <summary className={summaryCls}>Entrega</summary>
         <p className={textCls}>
-          Enviamos para todo o Brasil. O frete é calculado no checkout pelo seu CEP, a partir do
-          CEP 20770-240, nº 281, e já vem somado ao total do pedido. Você escolhe: Entrega Padrão
-          R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias). Assim que o pedido
+          Enviamos do Rio de Janeiro para todo o Brasil. O frete é calculado no checkout pelo seu CEP
+          e já vem somado ao total do pedido. Você escolhe: no RJ, Entrega Padrão
+          R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias); fora do RJ,
+          frete fixo de R$ 30,00 nas duas opções. Assim que o pedido
           sai, você acompanha o status pelo código do pedido aqui na loja.
         </p>
       </details>
@@ -1889,12 +1907,12 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
   const [cepStatus, setCepStatus] = useState<"idle" | "loading" | "found" | "notfound" | "error">("idle");
   const cepAbort = useRef<AbortController | null>(null);
   const cepFetched = useRef("");
-  // Frete (duas opções a partir do CEP 20770-240, nº 281): calculado
-  // pelo servidor ao digitar o CEP completo. O valor aqui é só a prévia
-  // — o total cobrado é recalculado no servidor em createOrder, então o
-  // cliente não consegue alterar o frete. Sem CEP válido, não há frete
-  // nem total. Padrão = R$ 1,30/km, até 15 dias; Premium = R$ 1,70/km,
-  // até 9 dias. O cliente escolhe uma das duas; o padrão é a Padrão.
+  // Frete (duas zonas, pela UF do CEP): no RJ por km (Padrão R$ 1,30/km
+  // até 15 dias; Premium R$ 1,70/km até 9 dias); fora do RJ, frete fixo
+  // de R$ 30,00 nas duas opções. Calculado pelo servidor ao digitar o
+  // CEP completo. O valor aqui é só a prévia — o total cobrado é
+  // recalculado no servidor em createOrder, então o cliente não consegue
+  // alterar o frete. Sem CEP válido, não há frete nem total.
   const [freight, setFreight] = useState<FreightQuote | null>(null);
   const [freightStatus, setFreightStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [freightError, setFreightError] = useState("");
@@ -2437,7 +2455,9 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
                     <span>
                       <span className="block font-black">{o.label} <span className="font-semibold text-[var(--dim)]">({o.detail})</span></span>
                       <span className="mt-0.5 block text-xs font-semibold text-[var(--dim)]">
-                        {o.distanceKm.toLocaleString("pt-BR")} km · {(o.rateCentsPerKm / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}/km · até {o.days} dias
+                        {o.flatRate
+                          ? `Frete fixo para fora do RJ · até ${o.days} dias`
+                          : `${o.distanceKm.toLocaleString("pt-BR")} km · ${(o.rateCentsPerKm / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}/km · até ${o.days} dias`}
                       </span>
                     </span>
                     <span className="shrink-0 font-black">{freight.freeShipping ? "Grátis" : formatPrice(o.freightCents)}</span>
@@ -2446,7 +2466,7 @@ function Checkout({ lines, totalCents, settings, onBack, onDone }: {
               </div>
             )}
             {freightStatus === "idle" && (
-              <p className="text-xs font-semibold text-[var(--dim)]">Frete: digite o CEP no endereço para ver as opções — Padrão R$ 1,30/km (até 15 dias) ou Premium R$ 1,70/km (até 9 dias), a partir do CEP 20770-240, nº 281.</p>
+              <p className="text-xs font-semibold text-[var(--dim)]">Frete: digite o CEP no endereço para ver as opções — no RJ, Padrão R$ 1,30/km (até 15 dias) ou Premium R$ 1,70/km (até 9 dias); fora do RJ, frete fixo de R$ 30,00 nas duas opções. Enviado do RJ.</p>
             )}
             {freight?.freeShipping && (
               <p className="text-xs font-semibold text-emerald-300">Frete grátis — pedido acima do valor mínimo configurado.</p>
@@ -2941,7 +2961,6 @@ function StoreSettingsPanel() {
   const [freightRate, setFreightRate] = useState("1,30");
   const [standardRate, setStandardRate] = useState("1,30");
   const [premiumRate, setPremiumRate] = useState("1,70");
-  const [originCep, setOriginCep] = useState("20770-240");
   const [loaded, setLoaded] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
   const [saveError, setSaveError] = useState("");
@@ -2985,7 +3004,6 @@ function StoreSettingsPanel() {
           ? (query.data.premiumRateCentsPerKm / 100).toFixed(2).replace(".", ",")
           : "1,70",
       );
-      setOriginCep(query.data.originCep || "20770-240");
       setMaintenance(query.data.maintenanceMode === true);
       setLoaded(true);
     }
@@ -3008,7 +3026,6 @@ function StoreSettingsPanel() {
         premiumRateCentsPerKm: premiumRate.trim()
           ? Math.max(0, Math.round(Number(premiumRate.replace(/\./g, "").replace(",", ".")) * 100))
           : 170,
-        originCep,
         maintenanceMode: maintenance,
       }),
     onError: (e) => {
@@ -3028,7 +3045,7 @@ function StoreSettingsPanel() {
   return (
     <section className="mt-6 rounded-3xl border border-white/10 bg-[#0d1220]/90 p-4" aria-label="Configurações da loja">
       <h3 className="font-display text-xl italic text-white">CONFIGURAÇÕES DA LOJA</h3>
-      <p className="mt-1 text-xs text-[var(--dim)]">Frete a partir do CEP de origem {originCep}, nº 281: Entrega Padrão R$ por km (até 15 dias) e Entrega Premium R$ por km (até 9 dias), calculados no checkout pelo CEP do cliente. O frete grátis acima de um valor vale quando configurado.</p>
+      <p className="mt-1 text-xs text-[var(--dim)]">Frete enviado do RJ: no Rio de Janeiro, Entrega Padrão R$ por km (até 15 dias) e Entrega Premium R$ por km (até 9 dias), calculados no checkout pelo CEP do cliente; fora do RJ, frete fixo de R$ 30,00 nas duas opções. O frete grátis acima de um valor vale quando configurado.</p>
       {query.isError && (
         <p role="alert" className="mt-3 rounded-xl bg-amber-500/15 p-3 text-sm font-semibold text-amber-300">
           Configurações ainda não disponíveis no servidor – serão ativadas no próximo deploy.
@@ -3074,7 +3091,7 @@ function StoreSettingsPanel() {
             <label className="text-sm font-bold text-white">
               Aviso de frete
               <input
-                aria-label="Aviso de frete" placeholder="Frete calculado no checkout por CEP: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias), a partir do CEP 20770-240, nº 281."
+                aria-label="Aviso de frete" placeholder="Frete calculado no checkout pelo seu CEP. Enviado do RJ: no Rio de Janeiro, Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias). Fora do RJ, frete fixo de R$ 30,00 nas duas opções."
                 className={`${inputCls} mt-1 w-full`} value={shippingNote}
                 onChange={(e) => setShippingNote(e.target.value)}
               />
@@ -3085,15 +3102,6 @@ function StoreSettingsPanel() {
                 aria-label="Frete grátis acima de, em reais" inputMode="decimal" placeholder="vazio = sem frete grátis"
                 className={`${inputCls} mt-1 w-full`} value={freeAbove}
                 onChange={(e) => setFreeAbove(e.target.value)}
-              />
-            </label>
-            <label className="text-sm font-bold text-white">
-              CEP de origem do frete (nº 281)
-              <input
-                aria-label="CEP de origem do frete" readOnly
-                className={`${inputCls} mt-1 w-full opacity-70`} value={originCep}
-                onChange={(e) => setOriginCep(e.target.value)}
-                title="Origem do frete: para trocar o CEP de origem, fale com o suporte da loja (o cálculo usa esse CEP)."
               />
             </label>
             <label className="text-sm font-bold text-white">
