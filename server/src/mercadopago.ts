@@ -49,7 +49,36 @@ async function mpFetch(path: string, init: RequestInit): Promise<any> {
 }
 
 export async function createPayment(input: MpPaymentInput): Promise<MpPayment> {
-  return mpFetch("/v1/payments", { method: "POST", body: JSON.stringify(input) });
+  // A API do Mercado Pago (POST /v1/payments) só aceita snake_case.
+  // Enviar o objeto interno (camelCase) direto fazia a API rejeitar
+  // com code 8: "The name of the following parameters is wrong:
+  // [externalReference, paymentMethodId, transactionAmount,
+  // payer.firstName, payer.lastName]". Por isso o payload é montado
+  // aqui, campo a campo, em snake_case — e campos de cartão
+  // (token/issuer_id/installments) só vão no Pix quando existirem,
+  // nunca no Pix.
+  const isPix = input.paymentMethodId === "pix";
+  const payload: Record<string, unknown> = {
+    transaction_amount: input.transactionAmount,
+    description: input.description,
+    payment_method_id: input.paymentMethodId,
+    external_reference: input.externalReference,
+    payer: {
+      email: input.payer.email,
+      first_name: input.payer.firstName,
+      last_name: input.payer.lastName,
+      identification: { type: input.payer.identification.type, number: input.payer.identification.number },
+    },
+  };
+  if (isPix) {
+    // Pix: validade de 30 min no Mercado Pago (a loja dá 5 min ao cliente).
+    payload.date_of_expiration = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+  } else {
+    if (input.token) payload.token = input.token;
+    if (input.issuerId) payload.issuer_id = input.issuerId;
+    if (input.installments) payload.installments = input.installments;
+  }
+  return mpFetch("/v1/payments", { method: "POST", body: JSON.stringify(payload) });
 }
 
 export async function getPayment(id: number | string): Promise<MpPayment> {
