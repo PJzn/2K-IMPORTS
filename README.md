@@ -131,12 +131,10 @@ bun run db:seed      # grava os 8 produtos (só o conjunto azul/preto
 
 ## Frete por CEP (duas opções)
 
-- Origem: CEP 27700-240, nº 281 (o Lima informou "2770-240" — 7
-  dígitos; o CEP normalizado é 27700-240. Atenção: o ViaCEP não
-  conhece 27700-240, só o prefixo da cidade, 27700-000 = Vassouras,
-  RJ — por isso a origem é geocodificada pela cidade. Se o CEP de
-  origem estiver errado, corrigir `ORIGIN_CEP` em
-  `server/src/freight.ts`).
+- Origem: CEP 20770-240, nº 281 — Rua José Bonifácio, Todos os Santos,
+  Rio de Janeiro, RJ (corrigido pelo Lima em 2026-12-13; antes estava
+  27700-240, Vassouras, por erro de digitação no primeiro CEP). A origem
+  é geocodificada pelo bairro (Todos os Santos: -22.894563, -43.285060).
 - Entrega Padrão (tradicional): R$ 1,30/km, até 15 dias.
 - Entrega Premium (expressa): R$ 1,70/km, até 9 dias.
 - Método (`server/src/freight.ts`): ViaCEP resolve o CEP de destino,
