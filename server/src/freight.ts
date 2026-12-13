@@ -97,15 +97,103 @@ async function fetchJson(url: string, timeoutMs = 8000): Promise<any> {
   }
 }
 
+// Coordenadas do centro de 53 cidades (capitais + principais cidades do
+// RJ/SP), consultadas no Nominatim em 2026-12-13 e fixadas aqui. Motivo:
+// o Nominatim é gratuito mas limita 1 req/s e bloqueia IPs de nuvem
+// compartilhada (o Render devolveu HTTP 629 no ar) — com a tabela, o
+// frete para essas cidades não depende da rede. Cidade fora da tabela
+// usa o Nominatim com retry; se ele falhar, o pedido nem é criado
+// (melhor recusar do que cobrar frete errado).
+const STATIC_CITY_COORDS: Record<string, [number, number]> = {
+  "Vassouras, RJ": [-22.3706, -43.5923],
+  "Rio de Janeiro, RJ": [-22.911, -43.2094],
+  "Niterói, RJ": [-22.9184, -43.0345],
+  "São Gonçalo, RJ": [-22.8216, -42.9957],
+  "Duque de Caxias, RJ": [-22.6429, -43.3021],
+  "Nova Iguaçu, RJ": [-22.6956, -43.4654],
+  "Belford Roxo, RJ": [-22.731, -43.3796],
+  "Campos dos Goytacazes, RJ": [-21.7546, -41.3242],
+  "Petrópolis, RJ": [-22.388, -43.1753],
+  "Volta Redonda, RJ": [-22.5235, -44.0902],
+  "Magé, RJ": [-22.6043, -43.1081],
+  "Itaboraí, RJ": [-22.7558, -42.883],
+  "Cabo Frio, RJ": [-22.7378, -42.0241],
+  "Macaé, RJ": [-22.2828, -41.9649],
+  "Angra dos Reis, RJ": [-23.1555, -44.2345],
+  "Resende, RJ": [-22.4419, -44.4205],
+  "Barra Mansa, RJ": [-22.4853, -44.1971],
+  "Mesquita, RJ": [-22.8025, -43.4603],
+  "Nilópolis, RJ": [-22.8203, -43.428],
+  "Nova Friburgo, RJ": [-22.3062, -42.4934],
+  "Teresópolis, RJ": [-22.2978, -42.8646],
+  "Araruama, RJ": [-22.7447, -42.3231],
+  "Maricá, RJ": [-22.9089, -42.8172],
+  "São Paulo, SP": [-23.5507, -46.6334],
+  "Guarulhos, SP": [-23.4676, -46.5278],
+  "Campinas, SP": [-22.9056, -47.0596],
+  "Santos, SP": [-23.9609, -46.3166],
+  "São Bernardo do Campo, SP": [-23.708, -46.5507],
+  "Belo Horizonte, MG": [-19.9227, -43.9451],
+  "Vitória, ES": [-20.2796, -40.315],
+  "Curitiba, PR": [-25.4296, -49.2713],
+  "Porto Alegre, RS": [-30.1009, -51.1888],
+  "Florianópolis, SC": [-27.5973, -48.5496],
+  "Salvador, BA": [-12.9822, -38.4813],
+  "Recife, PE": [-8.0585, -34.8848],
+  "Fortaleza, CE": [-3.7932, -38.528],
+  "Goiânia, GO": [-16.6433, -49.2656],
+  "Brasília, DF": [-15.794, -47.8828],
+  "Manaus, AM": [-3.1316, -59.9825],
+  "Belém, PA": [-1.4506, -48.4682],
+  "São Luís, MA": [-2.5295, -44.2964],
+  "Natal, RN": [-5.8054, -35.2081],
+  "João Pessoa, PB": [-7.1216, -34.882],
+  "Maceió, AL": [-9.6477, -35.7339],
+  "Aracaju, SE": [-10.9162, -37.0775],
+  "Teresina, PI": [-5.0875, -42.805],
+  "Cuiabá, MT": [-15.5987, -56.0991],
+  "Campo Grande, MS": [-20.464, -54.6163],
+  "Palmas, TO": [-10.1914, -48.1118],
+  "Rio Branco, AC": [-9.9765, -67.8221],
+  "Porto Velho, RO": [-8.7495, -63.8735],
+  "Boa Vista, RR": [2.8208, -60.672],
+  "Macapá, AP": [0.0402, -51.057],
+};
+
+const geocodeCache = new Map<string, { lat: number; lon: number } | null>();
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 async function geocode(query: string): Promise<{ lat: number; lon: number } | null> {
-  const data = await fetchJson(
-    `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(query)}`,
-  );
-  if (!Array.isArray(data) || data.length === 0) return null;
-  const lat = Number(data[0].lat);
-  const lon = Number(data[0].lon);
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
-  return { lat, lon };
+  const cached = geocodeCache.get(query);
+  if (cached !== undefined) return cached;
+  // Consulta de cidade ("Cidade, UF, Brasil"): tabela estática primeiro.
+  const cityKey = query.replace(/, Brasil$/, "");
+  const stat = STATIC_CITY_COORDS[cityKey];
+  if (stat) {
+    const pos = { lat: stat[0], lon: stat[1] };
+    geocodeCache.set(query, pos);
+    return pos;
+  }
+  // Nominatim com até 3 tentativas (o serviço limita 1 req/s e às vezes
+  // devolve 429/629 de IP compartilhado — espera e tenta de novo).
+  let pos: { lat: number; lon: number } | null = null;
+  for (let attempt = 0; attempt < 3 && !pos; attempt++) {
+    if (attempt > 0) await sleep(900 * attempt);
+    try {
+      const data = await fetchJson(
+        `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(query)}`,
+      );
+      if (Array.isArray(data) && data.length > 0) {
+        const lat = Number(data[0].lat);
+        const lon = Number(data[0].lon);
+        if (Number.isFinite(lat) && Number.isFinite(lon)) pos = { lat, lon };
+      }
+    } catch (e) {
+      console.error(`Frete: geocode falhou (tentativa ${attempt + 1}/3) para "${query}":`, e);
+    }
+  }
+  geocodeCache.set(query, pos);
+  return pos;
 }
 
 // Origem: resolve o CEP 27700-240 via ViaCEP (cidade/UF) e geocodifica a
