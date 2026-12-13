@@ -237,8 +237,12 @@ export const api = {
   // aqui é só a prévia do checkout.
   calcFreight: (cep: string, subtotalCents: number) =>
     call<FreightQuote>("calcFreight", { cep, subtotalCents }),
+  // createOrder devolve o QR Code Pix na própria resposta (pixQrBase64 /
+  // pixCopyPaste / expiresAt) — o checkout repassa para a tela de
+  // confirmação, que mostra o QR na hora, sem depender só do polling.
+  // Antes, o tipo omitia esses campos e o QR era descartado no onSuccess.
   createOrder: (args: CreateOrderArgs) =>
-    call<{ code: string; totalCents?: number; paymentStatus: string }>("createOrder", args),
+    call<{ code: string; totalCents?: number; paymentStatus: string; pixQrBase64?: string | null; pixCopyPaste?: string | null; expiresAt?: number; friendlyError?: string | null }>("createOrder", args),
   recordPaymentResult: (args: any) => call("recordPaymentResult", args, adminToken()),
   // Cancelar/expirar exige prova: token do dono OU o e-mail usado no pedido.
   cancelOrder: (code: string, email?: string) =>
