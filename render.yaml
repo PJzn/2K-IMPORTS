@@ -17,7 +17,7 @@ services:
       - key: RESEND_API_KEY
         sync: false
       - key: RESEND_FROM
-        value: 2K Imports <loja@seudominio.com>
+        value: 2K Imports <onboarding@resend.dev>
       - key: OWNER_EMAIL
         sync: false
       - key: ADMIN_TOKEN
