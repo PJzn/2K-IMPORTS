@@ -524,7 +524,7 @@ export function App() {
                       }}
                       className="w-36 shrink-0 overflow-hidden rounded-2xl border border-white/10 bg-[#0d1220]/90 text-left"
                     >
-                      <img src={productImage(p)} alt={p.name} loading="lazy" className="aspect-[4/5] w-full object-cover" />
+                      <img src={productImage(p)} alt={p.name} loading="lazy" className={p.category === "Óculos" ? "aspect-[16/10] w-full bg-white object-contain p-2" : "aspect-[4/5] w-full object-cover"} />
                       <span className="block truncate p-2 text-xs font-bold text-white">{p.name}</span>
                       <span className="block px-2 pb-2 text-xs font-black text-sky-300">{formatPrice(p.priceCents)}</span>
                     </button>
@@ -1282,7 +1282,12 @@ function ProductCard({ product, onAdd, isFavorite, onToggleFavorite, onView }: {
         <img
           src={productImage(product)} alt={product.name} loading="lazy"
           onClick={onView}
-          className={`aspect-[4/5] w-full cursor-pointer object-cover transition duration-500 group-hover:scale-[1.04] ${soldOut ? "opacity-80" : ""} ${grayscale ? "saturate-[0.35]" : ""}`}
+          // Óculos: foto larga só do produto — object-contain com
+          // padding e fundo branco, sem corte e sem zoom, para o
+          // óculos inteiro aparecer. Roupas continuam object-cover.
+          className={isGlasses
+            ? `aspect-[16/10] w-full cursor-pointer bg-white object-contain p-3 ${soldOut ? "opacity-80" : ""}`
+            : `aspect-[4/5] w-full cursor-pointer object-cover transition duration-500 group-hover:scale-[1.04] ${soldOut ? "opacity-80" : ""} ${grayscale ? "saturate-[0.35]" : ""}`}
         />
         {soldOut && (
           <span className="absolute left-3 top-3 -rotate-3 rounded-md bg-red-600 px-3 py-1 text-xs font-black uppercase tracking-widest text-white shadow-lg shadow-red-900/50">
