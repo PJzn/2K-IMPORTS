@@ -61,13 +61,12 @@ export type StoreSettings = {
   shippingNote: string;
   // Nome alinhado com o backend (flat): freeShippingThresholdCents.
   freeShippingThresholdCents: number | null;
-  // Frete: centavos por km a partir do CEP 20770-240, nº 281.
-  // Padrão R$ 1,30/km (até 15 dias), Premium R$ 1,70/km (até 9 dias).
+  // Frete: no RJ, centavos por km (Padrão R$ 1,30/km até 15 dias,
+  // Premium R$ 1,70/km até 9 dias); fora do RJ, frete fixo R$ 30,00.
+  // A origem fica só no servidor e nunca é exibida na loja.
   freightRateCentsPerKm: number;
   standardRateCentsPerKm: number;
   premiumRateCentsPerKm: number;
-  originCep: string;
-  freightOrigin?: string;
   // Modo manutenção: true = vitrine fechada (página de manutenção),
   // false = loja aberta. Padrão desligado.
   maintenanceMode: boolean;
@@ -83,6 +82,7 @@ export type FreightOption = {
   days: number;
   distanceKm: number;
   freightCents: number;
+  flatRate: boolean; // true = frete fixo de R$ 30,00 (fora do RJ)
 };
 
 export type FreightQuote = {
@@ -90,13 +90,12 @@ export type FreightQuote = {
   city: string;
   state: string;
   district: string;
+  zone: "RJ" | "fora-RJ";
   distanceKm: number;
   rateCentsPerKm: number;
   freightCents: number;
   freeShipping: boolean;
   freeShippingThresholdCents: number | null;
-  originCep: string;
-  originLabel: string;
   options: FreightOption[];
 };
 
@@ -220,8 +219,6 @@ export const api = {
       freightRateCentsPerKm: typeof s.freightRateCentsPerKm === "number" ? s.freightRateCentsPerKm : 130,
       standardRateCentsPerKm: typeof s.standardRateCentsPerKm === "number" ? s.standardRateCentsPerKm : 130,
       premiumRateCentsPerKm: typeof s.premiumRateCentsPerKm === "number" ? s.premiumRateCentsPerKm : 170,
-      originCep: typeof s.originCep === "string" ? s.originCep : "20770-240",
-      freightOrigin: typeof s.freightOrigin === "string" ? s.freightOrigin : "CEP 20770-240, nº 281",
       maintenanceMode: s.maintenanceMode === true,
     };
   },
@@ -232,9 +229,8 @@ export const api = {
   // de manutenção da vitrine. O painel continua acessível com ele ON.
   setMaintenance: (maintenanceMode: boolean) =>
     call<{ ok: boolean; maintenanceMode: boolean }>("setMaintenance", { maintenanceMode }, adminToken()),
-  // Frete por CEP (Padrão R$ 1,30/km ou Premium R$ 1,70/km, a partir do
-  // CEP 20770-240, nº 281): o servidor recalcula no createOrder — isto
-  // aqui é só a prévia do checkout.
+  // Frete por CEP (RJ por km / fora do RJ fixo R$ 30,00): o servidor
+  // recalcula no createOrder — isto aqui é só a prévia do checkout.
   calcFreight: (cep: string, subtotalCents: number) =>
     call<FreightQuote>("calcFreight", { cep, subtotalCents }),
   // createOrder devolve o QR Code Pix na própria resposta (pixQrBase64 /
