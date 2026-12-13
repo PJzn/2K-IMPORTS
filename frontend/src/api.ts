@@ -99,6 +99,28 @@ export type FreightQuote = {
   options: FreightOption[];
 };
 
+export type Customer = {
+  id: number;
+  name: string;
+  email: string;
+  phone: string;
+};
+
+const CUSTOMER_TOKEN_KEY = "imports-customer-token";
+export function getCustomerToken(): string | null {
+  try {
+    return localStorage.getItem(CUSTOMER_TOKEN_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+export function saveCustomerToken(token: string | null): void {
+  try {
+    if (token) localStorage.setItem(CUSTOMER_TOKEN_KEY, token);
+    else localStorage.removeItem(CUSTOMER_TOKEN_KEY);
+  } catch { /* segue sem persistir */ }
+}
+
 export type RestockAlert = {
   id: number;
   productSlug: string;
@@ -251,6 +273,23 @@ export const api = {
   emailDiagnostics: async (): Promise<{ resendKeyConfigured: boolean; ownerEmailConfigured: boolean; from: string }> =>
     call("emailDiagnostics", {}, adminToken()),
   markWhatsappNotified: (args: any) => call("markWhatsappNotified", args, adminToken()),
+  // ---- Contas de clientes (cadastro com confirmação por e-mail) ----
+  // Fluxo: requestVerificationCode (código de 6 dígitos por e-mail) ->
+  // verifyEmailCode (devolve verificationToken) -> register (cria a
+  // conta e devolve a sessão) -> login / getMe / logout.
+  // O código expira em 10 min; a conta só é criada depois de confirmado.
+  requestVerificationCode: (email: string) =>
+    call<{ ok: boolean; sent: boolean; detail?: string }>("requestVerificationCode", { email }),
+  verifyEmailCode: (email: string, code: string) =>
+    call<{ ok: boolean; verificationToken: string }>("verifyEmailCode", { email, code }),
+  register: (args: { name: string; email: string; phone: string; password: string; verificationToken: string }) =>
+    call<{ ok: boolean; token: string; customer: Customer }>("register", args),
+  login: (email: string, password: string) =>
+    call<{ ok: boolean; token: string; customer: Customer }>("login", { email, password }),
+  getMe: (token: string) =>
+    call<{ ok: boolean; customer: Customer }>("getMe", { token }),
+  logout: (token: string) =>
+    call<{ ok: boolean }>("logout", { token }),
   // "Avise-me quando voltar": público, sem token. Se o backend ainda não
   // tiver a rota, o App cai para o fallback em localStorage.
   notifyRestock: (args: { productSlug: string; email: string; phone?: string }) =>
