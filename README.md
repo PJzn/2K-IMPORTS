@@ -129,28 +129,30 @@ bun run db:seed      # grava os 8 produtos (só o conjunto azul/preto
    antifraude (`cc_rejected_high_risk`); isso não é erro do site.
 5. Botão "Cancelar compra" no Pix: produto volta ao estoque.
 
-## Frete por CEP (duas opções)
+## Frete por CEP (duas zonas)
 
-- Origem: CEP 20770-240, nº 281 — Rua José Bonifácio, Todos os Santos,
-  Rio de Janeiro, RJ (corrigido pelo Lima em 2026-12-13; antes estava
-  27700-240, Vassouras, por erro de digitação no primeiro CEP). A origem
-  é geocodificada pelo bairro (Todos os Santos: -22.894563, -43.285060).
-- Entrega Padrão (tradicional): R$ 1,30/km, até 15 dias.
-- Entrega Premium (expressa): R$ 1,70/km, até 9 dias.
-- Método (`server/src/freight.ts`): ViaCEP resolve o CEP de destino,
+- Origem: fica só no servidor, no Rio de Janeiro (coordenadas internas
+  em `server/src/freight.ts`, usadas só para o cálculo da distância).
+  O CEP, a rua e o número da casa do dono **não** aparecem na vitrine,
+  no checkout, no painel nem nas respostas da API — a loja só mostra
+  "Enviado do RJ".
+- Zona decidida pela UF do CEP de destino (ViaCEP):
+  - **Destino no RJ:** por km — Entrega Padrão (tradicional) R$ 1,30/km,
+    até 15 dias; Entrega Premium (expressa) R$ 1,70/km, até 9 dias.
+  - **Destino fora do RJ (qualquer outra UF):** frete **fixo de R$ 30,00**
+    nas duas opções (Padrão até 15 dias / Premium até 9 dias).
+- Método no RJ (`server/src/freight.ts`): ViaCEP resolve o CEP de destino,
   Nominatim (OpenStreetMap, grátis, sem chave) geocodifica o destino
   (bairro só se estiver a até 50 km do centro da cidade, senão o
   centro), distância em linha reta (haversine) × 1,3 (fator de
   estrada) para aproximar a distância rodoviária. Não é distância
   rodoviária exata — a distância é usada com metros (km com decimais,
   sem arredondar para km inteiro) e o frete = distância × tarifa,
-  arredondado só no final, para centavos.
+  arredondado só no final, para centavos. Fora do RJ não há cálculo
+  de distância: o frete é o valor fixo.
 - O cliente escolhe a opção no checkout; o total = produtos + frete
   da opção escolhida. O frete é recalculado no servidor em
   `createOrder` a partir do CEP — o valor do frontend nunca é
-  confiado. As taxas (R$/km) são editáveis no painel do dono; a
-  origem aparece como informação, não editável.
-- Exemplos (distância aproximada, linha reta × 1,3): Méier/RJ
-  87,4 km → Padrão R$ 113,58 / Premium R$ 148,53; Sé/SP 439,2 km →
-  R$ 570,98 / R$ 746,67; Manaus/AM 3.611 km → R$ 4.694,26 /
-  R$ 6.138,65. Frete para longe fica muito caro a R$ 1,30/km.
+  confiado. As taxas (R$/km) são editáveis no painel do dono.
+- Exemplos: Méier/RJ (RJ, por km) → Padrão/ Premium pelo km; Sé/SP
+  (fora do RJ) → R$ 30,00 nas duas opções; Manaus/AM → R$ 30,00.
