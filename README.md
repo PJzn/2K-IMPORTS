@@ -52,7 +52,7 @@ código, no frontend ou no chat.
 | `DATABASE_URL` | URL do banco Turso | Turso (ex.: `libsql://2k-imports-<usuario>.turso.io`) |
 | `TURSO_AUTH_TOKEN` | Token de acesso ao Turso | Turso → mesmo banco |
 | `RESEND_API_KEY` | Chave da API do Resend | resend.com → API Keys |
-| `RESEND_FROM` | Remetente do e-mail | ex.: `2K Imports <loja@seudominio.com>` |
+| `RESEND_FROM` | Remetente do e-mail | `2K Imports <onboarding@resend.dev>` (padrão; `loja@2kimports.com` só depois de verificar o domínio no Resend — domínio não verificado faz o Resend recusar e nenhum e-mail chegar) |
 | `OWNER_EMAIL` | E-mail do dono (recebe cópia do pedido) | E-mail do Lima |
 | `ADMIN_TOKEN` | Senha/token do painel do dono | Crie uma senha forte, só você sabe |
 | `PORT` | Porta do servidor | Render define sozinho (padrão 3000) |
