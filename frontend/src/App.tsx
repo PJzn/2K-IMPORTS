@@ -367,6 +367,14 @@ export function App() {
       return m ? decodeURIComponent(m[1]) : null;
     } catch { return null; }
   });
+  // Acesso escondido ao painel do dono (não há mais botão visível na
+  // vitrine): ?admin=1 ou #painel / #admin na URL abre o prompt do token.
+  const [adminRequested] = useState<boolean>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get("admin") === "1" || ["#painel", "#admin"].includes(window.location.hash);
+    } catch { return false; }
+  });
   const [cart, setCart] = useState<CartItem[]>(() => {
     try { return JSON.parse(localStorage.getItem("imports-cart") ?? "[]") as CartItem[]; } catch { return []; }
   });
@@ -399,6 +407,23 @@ export function App() {
       setView("painel");
     }
   };
+
+  // Acesso escondido (?admin=1 / #painel / #admin): abre o prompt do
+  // token uma única vez. Limpa a URL logo depois, para um recarregamento
+  // não pedir o token de novo (o token já fica guardado no navegador).
+  const adminPromptedRef = useRef(false);
+  useEffect(() => {
+    if (!adminRequested || adminPromptedRef.current) return;
+    adminPromptedRef.current = true;
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("admin");
+      if (url.hash === "#painel" || url.hash === "#admin") url.hash = "";
+      window.history.replaceState(null, "", url.toString());
+    } catch { /* segue com o prompt mesmo assim */ }
+    openOwnerPanel();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminRequested]);
 
   useEffect(() => { localStorage.setItem(FAVORITES_KEY, JSON.stringify(favorites)); }, [favorites]);
   useEffect(() => { localStorage.setItem(RECENT_KEY, JSON.stringify(recent)); }, [recent]);
@@ -557,23 +582,13 @@ export function App() {
             </span>
           </button>
           <nav className="flex items-center gap-2">
-            {store.data?.isOwner ? (
+            {/* Sem botão visível de acesso ao painel na vitrine: o dono
+                entra pelo link escondido ?admin=1 (ver README). O botão
+                "Painel" abaixo só aparece quando o token já está guardado
+                neste navegador — cliente nenhum o vê. */}
+            {store.data?.isOwner && (
               <button type="button" onClick={() => setView("painel")} className="rounded-full border border-white/20 px-2.5 py-2 text-[13px] font-semibold text-white sm:px-3 sm:text-sm">
                 Painel
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  const t = window.prompt("Token do painel do dono (o ADMIN_TOKEN que você colocou no Render):");
-                  if (t) {
-                    try { localStorage.setItem("imports-admin-token", t); } catch { /* segue sem persistir */ }
-                    void queryClient.invalidateQueries({ queryKey: ["store"] });
-                  }
-                }}
-                className="rounded-full border border-white/20 px-2.5 py-2 text-[13px] font-semibold text-white sm:px-3 sm:text-sm"
-              >
-                Sou o dono
               </button>
             )}
             <button type="button" onClick={() => setView("checkout")} className="hidden rounded-full border border-white/20 px-3 py-2 text-sm font-semibold text-white sm:block">
@@ -3252,7 +3267,7 @@ function OwnerPanel({ products, onBack }: { products: Product[]; onBack: () => v
       </div>
       {tokenInvalid && (
         <p role="alert" className="mt-4 rounded-xl bg-red-600/15 p-3 text-sm font-semibold text-red-300">
-          Token inválido — o servidor recusou o token guardado neste navegador. Toque em "Sair / trocar token" e digite o ADMIN_TOKEN de novo no botão "Sou o dono".
+          Token inválido — o servidor recusou o token guardado neste navegador. Toque em "Sair / trocar token" e abra de novo o link escondido do painel (?admin=1) para digitar o ADMIN_TOKEN.
         </p>
       )}
       <h2 className="font-display mt-4 text-3xl italic text-white">PAINEL DA <span className="text-sky-400">LOJA</span></h2>
@@ -3307,7 +3322,7 @@ function OwnerPanel({ products, onBack }: { products: Product[]; onBack: () => v
 
       <h3 className="font-display mt-12 text-2xl italic text-white">PEDIDOS {orders.data ? `(${orders.data.orders.length})` : ""}</h3>
       {orders.isPending && <p className="mt-3 text-[var(--dim)]">Carregando pedidos…</p>}
-      {orders.error && <p role="alert" className="mt-3 rounded-xl bg-red-600/15 p-3 text-sm font-semibold text-red-300">Não foi possível carregar os pedidos: {orders.error instanceof Error ? orders.error.message : "erro desconhecido"}. Confira o token do dono (botão “Sou o dono” no topo) e tente de novo.</p>}
+      {orders.error && <p role="alert" className="mt-3 rounded-xl bg-red-600/15 p-3 text-sm font-semibold text-red-300">Não foi possível carregar os pedidos: {orders.error instanceof Error ? orders.error.message : "erro desconhecido"}. Confira o token do dono (abra de novo o link escondido ?admin=1) e tente de novo.</p>}
       {orders.data?.orders.length === 0 && <p className="mt-3 text-[var(--dim)]">Nenhum pedido ainda.</p>}
       {emailDiag.data && (
         <p className="mt-3 rounded-xl bg-sky-400/10 p-3 text-sm text-sky-200">
