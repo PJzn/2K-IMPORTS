@@ -317,7 +317,7 @@ try {
 // R$ 129,90; óculos R$ 99,90; blusa avulsa R$ 129,90, igual às blusas),
 // estoque 0 — o dono define preço real e libera no painel.
 const NEW_PRODUCTS = [
-  { slug: "blusa-avulsa", name: "Blusa Syna World Avulsa", category: "Blusas", description: "Blusa Syna World avulsa, vendida separada do conjunto.", priceCents: 12990, stock: 0, imageKey: "blusa", sort: 12 },
+  { slug: "blusa-avulsa", name: "Blusa Syna World Avulsa", category: "Casacos", description: "Blusa Syna World avulsa, vendida separada do conjunto.", priceCents: 12990, stock: 0, imageKey: "blusa", sort: 12 },
   { slug: "short-avulso", name: "Short Syna World Avulso", category: "Shorts", description: "Short Syna World avulso, vendido separado do conjunto.", priceCents: 12990, stock: 0, imageKey: "conjunto", sort: 13 },
   { slug: "oculos-prata", name: "Óculos Syna World Prata", category: "Óculos", description: "Óculos Syna World com lentes prateadas e armação dourada. Tamanho único.", priceCents: 9990, stock: 0, imageKey: "oculos-prata", sort: 14 },
   { slug: "oculos-dourado", name: "Óculos Syna World Dourado", category: "Óculos", description: "Óculos Syna World com lentes douradas e armação dourada. Tamanho único.", priceCents: 9990, stock: 0, imageKey: "oculos-dourado", sort: 15 },
@@ -327,6 +327,15 @@ try {
   await db.insert(products).values(NEW_PRODUCTS).onConflictDoNothing();
 } catch (e) {
   console.error("Falha ao garantir novos produtos avulsos e óculos:", e);
+}
+
+// Mover Blusas -> Casacos (migração 0009, pedido do dono): aplica no
+// banco ao vivo na subida, idempotente — só afeta linhas ainda em
+// 'Blusas'. Nomes, preços, estoques e imagens não mudam.
+try {
+  await db.run(sql`UPDATE products SET category = 'Casacos' WHERE category = 'Blusas'`);
+} catch (e) {
+  console.error("Falha ao mover Blusas para Casacos:", e);
 }
 
 // Tabela do "Avise-me quando voltar" (migração 0008): criada na subida
