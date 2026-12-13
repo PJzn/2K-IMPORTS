@@ -543,11 +543,16 @@ try {
 
 try {
   await db.run(sql`CREATE TABLE IF NOT EXISTS store_settings (id INTEGER PRIMARY KEY, instagram_handle TEXT NOT NULL DEFAULT '@2kimports_reserva', shipping_note TEXT NOT NULL DEFAULT 'Frete calculado no checkout por CEP: Entrega Padrão R$ 1,30/km (até 15 dias) ou Entrega Premium R$ 1,70/km (até 9 dias), a partir do CEP 27700-240, nº 281.', free_shipping_threshold_cents INTEGER, freight_rate_cents_per_km INTEGER NOT NULL DEFAULT 130, standard_rate_cents_per_km INTEGER NOT NULL DEFAULT 130, premium_rate_cents_per_km INTEGER NOT NULL DEFAULT 170, origin_cep TEXT NOT NULL DEFAULT '27700-240')`);
-  await db.insert(storeSettings).values({ id: 1 }).onConflictDoNothing();
+  // ALTERs ANTES do insert: o drizzle insere TODAS as colunas do schema
+  // — se a tabela antiga não tiver as colunas novas, o insert falha e
+  // o catch externo pula os ALTERs para sempre (foi o que quebrou o
+  // frete no ar: o select de getSettings/calcFreight não achava as
+  // colunas novas). Primeiro cria as colunas, depois insere a linha.
   try { await db.run(sql`ALTER TABLE store_settings ADD COLUMN freight_rate_cents_per_km INTEGER NOT NULL DEFAULT 130`); } catch {}
   try { await db.run(sql`ALTER TABLE store_settings ADD COLUMN standard_rate_cents_per_km INTEGER NOT NULL DEFAULT 130`); } catch {}
   try { await db.run(sql`ALTER TABLE store_settings ADD COLUMN premium_rate_cents_per_km INTEGER NOT NULL DEFAULT 170`); } catch {}
   try { await db.run(sql`ALTER TABLE store_settings ADD COLUMN origin_cep TEXT NOT NULL DEFAULT '27700-240'`); } catch {}
+  await db.insert(storeSettings).values({ id: 1 }).onConflictDoNothing();
   // Aviso de frete: atualiza os textos antigos para o novo (duas opções
   // de entrega a partir do CEP 27700-240, nº 281).
   await db.run(sql`UPDATE store_settings SET shipping_note = ${FREIGHT_NOTE} WHERE id = 1 AND shipping_note IN ('Frete calculado no checkout por CEP.', 'Entrega para todo o Brasil — o valor do frete é combinado após o pedido, sem cobrança no checkout.', 'Frete calculado no checkout por CEP: R$ 1,30 por km a partir de Cascadura, Rio de Janeiro.')`);
