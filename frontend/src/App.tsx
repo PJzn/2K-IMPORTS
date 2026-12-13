@@ -1077,11 +1077,12 @@ function ConjuntosVariants({ products, onAdd, favorites, onToggleFavorite, onVie
   };
   const isFavorite = product ? favorites.includes(product.id) : false;
 
-  // "Monte seu look": uma blusa + uma calça (ou casaco, se não houver
-  // calça) do catálogo ao vivo, de preferência com estoque. O look usa
-  // o mesmo tamanho do conjunto; peça esgotada fica de fora da sacola.
-  const lookBlusa = products.find((p) => p.category === "Blusas" && p.stock > 0)
-    ?? products.find((p) => p.category === "Blusas");
+  // "Monte seu look": uma peça de cima (casaco/blusa — as blusas foram
+  // movidas para Casacos, migração 0009) + uma calça (ou casaco, se não
+  // houver calça) do catálogo ao vivo, de preferência com estoque.
+  // O look usa o mesmo tamanho do conjunto; peça esgotada fica de fora.
+  const lookBlusa = products.find((p) => p.category === "Casacos" && p.stock > 0)
+    ?? products.find((p) => p.category === "Casacos");
   const lookBottom = products.find((p) => p.category === "Calças" && p.stock > 0)
     ?? products.find((p) => p.category === "Casacos" && p.stock > 0)
     ?? products.find((p) => p.category === "Calças" || p.category === "Casacos");
