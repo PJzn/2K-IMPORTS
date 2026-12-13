@@ -61,7 +61,7 @@ export type StoreSettings = {
   shippingNote: string;
   // Nome alinhado com o backend (flat): freeShippingThresholdCents.
   freeShippingThresholdCents: number | null;
-  // Frete: centavos por km a partir do CEP 27700-240, nº 281.
+  // Frete: centavos por km a partir do CEP 20770-240, nº 281.
   // Padrão R$ 1,30/km (até 15 dias), Premium R$ 1,70/km (até 9 dias).
   freightRateCentsPerKm: number;
   standardRateCentsPerKm: number;
@@ -217,15 +217,15 @@ export const api = {
       freightRateCentsPerKm: typeof s.freightRateCentsPerKm === "number" ? s.freightRateCentsPerKm : 130,
       standardRateCentsPerKm: typeof s.standardRateCentsPerKm === "number" ? s.standardRateCentsPerKm : 130,
       premiumRateCentsPerKm: typeof s.premiumRateCentsPerKm === "number" ? s.premiumRateCentsPerKm : 170,
-      originCep: typeof s.originCep === "string" ? s.originCep : "27700-240",
-      freightOrigin: typeof s.freightOrigin === "string" ? s.freightOrigin : "CEP 27700-240, nº 281",
+      originCep: typeof s.originCep === "string" ? s.originCep : "20770-240",
+      freightOrigin: typeof s.freightOrigin === "string" ? s.freightOrigin : "CEP 20770-240, nº 281",
     };
   },
   updateSettings: (settings: StoreSettings) =>
     // Envia FLAT, com o nome que o backend lê (freeShippingThresholdCents).
     call<{ ok: boolean }>("updateSettings", settings, adminToken()),
   // Frete por CEP (Padrão R$ 1,30/km ou Premium R$ 1,70/km, a partir do
-  // CEP 27700-240, nº 281): o servidor recalcula no createOrder — isto
+  // CEP 20770-240, nº 281): o servidor recalcula no createOrder — isto
   // aqui é só a prévia do checkout.
   calcFreight: (cep: string, subtotalCents: number) =>
     call<FreightQuote>("calcFreight", { cep, subtotalCents }),
