@@ -1,4 +1,4 @@
-// Catálogo atual da 2K Imports (16 produtos Syna World), preservando
+// Catálogo atual da 2K Imports (20 produtos Syna World), preservando
 // slug, nome, categoria, descrição, image_key e sort do artefato.
 // Só o conjunto azul/preto tem preço R$ 1,00 (100 centavos) e estoque 2
 // (produto de teste); o conjunto cinza/preto já está a R$ 264,90 no
@@ -31,10 +31,17 @@ const CATALOG = [
   { slug: "oculos-prata", name: "Óculos Syna World Prata", category: "Óculos", description: "Óculos Syna World com lentes prateadas e armação dourada. Tamanho único.", priceCents: 9990, stock: 0, imageKey: "oculos-prata", sort: 14 },
   { slug: "oculos-dourado", name: "Óculos Syna World Dourado", category: "Óculos", description: "Óculos Syna World com lentes douradas e armação dourada. Tamanho único.", priceCents: 9990, stock: 0, imageKey: "oculos-dourado", sort: 15 },
   { slug: "oculos-preto", name: "Óculos Syna World Preto", category: "Óculos", description: "Óculos Syna World com lentes pretas e armação dourada. Tamanho único.", priceCents: 9990, stock: 0, imageKey: "oculos-preto", sort: 16 },
+  // 4 novos casacos (migração 0010): R$ 274,90 (mesmo preço dos
+  // casacos já à venda, placeholder — o dono define o preço real no
+  // painel), estoque 0.
+  { slug: "casaco-cinza-rosa", name: "Casaco Syna World Cinza/Rosa", category: "Casacos", description: "Moletom com capuz cinza, logo Syna World rosa no capuz e cordão rosa.", priceCents: 27490, stock: 0, imageKey: "casaco-cinza-rosa", sort: 17 },
+  { slug: "casaco-branco", name: "Casaco Syna World Branco", category: "Casacos", description: "Moletom com capuz branco, logo Syna World preto no peito.", priceCents: 27490, stock: 0, imageKey: "casaco-branco", sort: 18 },
+  { slug: "casaco-puffer-preto", name: "Casaco Puffer Syna World Preto/Menta", category: "Casacos", description: "Jaqueta puffer preta com mangas menta e logo Syna World menta no capuz.", priceCents: 27490, stock: 0, imageKey: "casaco-puffer-preto", sort: 19 },
+  { slug: "casaco-azul", name: "Casaco Syna World Azul", category: "Casacos", description: "Moletom com capuz azul royal, logo Syna World branco no peito.", priceCents: 27490, stock: 0, imageKey: "casaco-azul", sort: 20 },
 ];
 
 for (const p of CATALOG) {
   await db.insert(products).values(p).onConflictDoNothing();
 }
-console.log("seed ok: 16 produtos");
+console.log("seed ok: 20 produtos");
 process.exit(0);
